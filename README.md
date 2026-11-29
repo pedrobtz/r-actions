@@ -114,9 +114,28 @@ on an old-style (K&R) definition, which vendored C can carry.
 after its own `Makeconf`:
 
 ```make
-CC     += -std=gnu23
-CFLAGS += -Wall -pedantic -Wstrict-prototypes
+CC         += -std=gnu23
+CFLAGS     += -Wall -pedantic -Wstrict-prototypes
+C23FLAGS   += -Wall -pedantic -Wstrict-prototypes
+C17FLAGS   += -Wall -pedantic
+C99FLAGS   += -Wall -pedantic
+C90FLAGS   += -Wall -pedantic
+CXXFLAGS   += -Wall -pedantic
+CXX17FLAGS += -Wall -pedantic
+CXX20FLAGS += -Wall -pedantic
+CXX23FLAGS += -Wall -pedantic
+CXX26FLAGS += -Wall -pedantic
 ```
+
+**One line per language standard**, because R picks the flags variable by
+the standard a package asks for: `CFLAGS` for default C, `C17FLAGS` under
+`USE_C17`, `CXXFLAGS` for default C++, `CXX17FLAGS` under `CXX_STD = CXX17`,
+and so on. Measured in `ubuntu-gcc16` and `ubuntu-clang` with one probe package
+per standard: with the `CFLAGS` line alone, `-Wall` reached default C and none
+of `USE_C17`, `USE_C23`, default C++, `CXX17` or `CXX23`; with these lines, all
+six. `clang23` already sets every one itself, as CRAN does. `-Wstrict-prototypes`
+stays on C, since g++ warns about it, and off the older C standards, as CRAN's
+`C17FLAGS` leave it off.
 
 `+=` rather than `=`, so the image keeps its own compiler and only gains the
 flags — that survives the image bumping clang versions. Set it to `""` to
@@ -143,6 +162,7 @@ Optional inputs:
       container-makevars: |                            # default; "" takes images as-is
         CC += -std=gnu23
         CFLAGS += -Wall -pedantic -Wstrict-prototypes
+        ...                                            # (full default above)
       nosuggests-makevars: |                           # default: fedora-gcc's flags; "" as-is
         CFLAGS += -Wall -pedantic ...                  # (full default above)
       runners: |                                       # default
@@ -170,7 +190,8 @@ flavors do.** Measured with the job's own toolchain record: Rtools' R
 compiles with GCC 14.3.0, CRAN's own, and `-O2 -Wall -std=gnu2x -mfpmath=sse
 -msse2 -mstackrealign`; CRAN's `r-devel-windows-x86_64` puts `-pedantic
 -Wstrict-prototypes` in front of exactly those. `runner-makevars-windows`
-adds them by default. R itself picks the file (`tools::makevars_user()`);
+adds them by default, along with `-pedantic` for every C++ standard (CRAN's
+Windows C++ line is `-pedantic -O2 -Wall ...`). R itself picks the file (`tools::makevars_user()`);
 with none, a new one is written and `R_MAKEVARS_USER` points at it.
 
 macOS needs nothing: the runner's R is CRAN's binary, and its flags are
@@ -189,6 +210,8 @@ answer the R-version question. `runner-makevars-linux` opts in anyway.
     with:
       runner-makevars-windows: |                       # default; "" as-is
         CFLAGS += -pedantic -Wstrict-prototypes
+        C23FLAGS += -pedantic -Wstrict-prototypes
+        CXXFLAGS += -pedantic                          # and CXX17FLAGS ... CXX26FLAGS
       runner-makevars-linux: ""                        # default
       runner-makevars-macos: ""                        # default
 ```
@@ -206,12 +229,14 @@ image installs no Suggests and so has no vignette engine to build with.
 **`nosuggests` also compiles as CRAN's `r-devel-linux-x86_64-fedora-gcc`
 does.** Its image is Fedora 44 with GCC 16.2.1, that flavor's exact compiler
 (`ubuntu-gcc16` is a GCC 16.0.1 pre-release), but ships `-g -O2` and nothing
-else. `nosuggests-makevars` appends the flavor's published CFLAGS and CXXFLAGS,
-less `-mtune=native`:
+else. `nosuggests-makevars` appends the flavor's published CFLAGS, C17FLAGS
+and CXXFLAGS, less `-mtune=native`, to every per-standard variable (the
+input's description has the full default):
 
 ```make
 CFLAGS += -Wall -pedantic -Wstrict-prototypes -Werror=format-security -Werror=implicit-function-declaration -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
 CXXFLAGS += -Wall -pedantic -Wno-ignored-attributes -Wno-parentheses -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+# C23FLAGS as CFLAGS; C17FLAGS as published; CXX17FLAGS ... CXX26FLAGS as CXXFLAGS
 ```
 
 On zuproto 0.1.0 the install step was OK in the image as shipped and WARNING
