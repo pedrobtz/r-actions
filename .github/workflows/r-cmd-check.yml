@@ -120,6 +120,19 @@ on:
           Under -std=gnu23 an empty `()` is a prototype, but GCC 16 still
           warns on an old-style (K&R) definition, which vendored C can carry.
 
+          Every language standard, not only the default. R compiles C with
+          CFLAGS only by default: a package declaring USE_C17 or USE_C23 is
+          compiled with C17FLAGS or C23FLAGS, and C++ with CXXFLAGS, or
+          CXX17FLAGS and so on under CXX_STD. Measured in ubuntu-gcc16 and
+          ubuntu-clang with a probe package per standard: with CFLAGS alone,
+          -Wall reached default C and none of USE_C17, USE_C23, default C++,
+          CXX17 or CXX23; with these lines it reached all six. clang23 sets
+          every one of them itself, as CRAN's flavors do. -Wstrict-prototypes
+          is C-only (g++ warns on it), and CRAN's C17FLAGS leave it out
+          (fedora-clang passes -Wno-strict-prototypes there), so the older C
+          standards get -Wall -pedantic alone. CC17 and the other per-standard
+          compilers keep their own -std=, untouched by the CC line.
+
           These lines are appended to whatever user Makevars the image
           already uses. They are never written somewhere new and pointed at
           with R_MAKEVARS_USER, because that variable replaces the user
@@ -132,6 +145,15 @@ on:
         default: |
           CC += -std=gnu23
           CFLAGS += -Wall -pedantic -Wstrict-prototypes
+          C23FLAGS += -Wall -pedantic -Wstrict-prototypes
+          C17FLAGS += -Wall -pedantic
+          C99FLAGS += -Wall -pedantic
+          C90FLAGS += -Wall -pedantic
+          CXXFLAGS += -Wall -pedantic
+          CXX17FLAGS += -Wall -pedantic
+          CXX20FLAGS += -Wall -pedantic
+          CXX23FLAGS += -Wall -pedantic
+          CXX26FLAGS += -Wall -pedantic
       args:
         description: >
           Check arguments, as an R expression. `--as-cran` is the point of
@@ -188,12 +210,28 @@ on:
           The two -Werror= flags are CRAN's: an implicit declaration or an
           unsafe format string fails the install there, so it does here.
 
+          The flavor publishes CFLAGS, C17FLAGS and CXXFLAGS, and the default
+          carries each to the variables R uses per standard: C23FLAGS takes
+          CFLAGS (C23 is GCC 16's default), every CXXnnFLAGS takes CXXFLAGS.
+          C99FLAGS and C90FLAGS, which it does not publish, get -Wall
+          -pedantic as on the containers, without
+          -Werror=implicit-function-declaration: an implicit declaration is
+          legal C90, and that flag would make it an error.
+
           Set to "" to take the image exactly as it ships.
         type: string
         required: false
         default: |
-          CFLAGS += -Wall -pedantic -Wstrict-prototypes -Werror=format-security -Werror=implicit-function-declaration -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          CFLAGS += -Wall -pedantic -Wstrict-prototypes -Werror=implicit-function-declaration -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          C23FLAGS += -Wall -pedantic -Wstrict-prototypes -Werror=implicit-function-declaration -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          C17FLAGS += -Wall -pedantic -Werror=implicit-function-declaration -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          C99FLAGS += -Wall -pedantic
+          C90FLAGS += -Wall -pedantic
           CXXFLAGS += -Wall -pedantic -Wno-ignored-attributes -Wno-parentheses -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          CXX17FLAGS += -Wall -pedantic -Wno-ignored-attributes -Wno-parentheses -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          CXX20FLAGS += -Wall -pedantic -Wno-ignored-attributes -Wno-parentheses -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          CXX23FLAGS += -Wall -pedantic -Wno-ignored-attributes -Wno-parentheses -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
+          CXX26FLAGS += -Wall -pedantic -Wno-ignored-attributes -Wno-parentheses -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
       runner-makevars-linux:
         description: >
           Lines appended to the user Makevars on the Linux `runners` legs.
@@ -224,13 +262,22 @@ on:
           CFLAGS of `-O2 -Wall -std=gnu2x -mfpmath=sse -msse2
           -mstackrealign`. CRAN's r-devel-windows-x86_64 compiles with
           `-pedantic -Wstrict-prototypes` in front of exactly those, so
-          the default adds them.
+          the default adds them. For C++ CRAN adds `-pedantic` alone (Rcpp's
+          install log there: `-pedantic -O2 -Wall -mfpmath=sse ...`), so
+          every C++ standard gets that. CRAN's Windows C17FLAGS and older are
+          not published, so those standards are left as Rtools ships them.
 
           Set to "" to take Rtools' R as it ships.
         type: string
         required: false
         default: |
           CFLAGS += -pedantic -Wstrict-prototypes
+          C23FLAGS += -pedantic -Wstrict-prototypes
+          CXXFLAGS += -pedantic
+          CXX17FLAGS += -pedantic
+          CXX20FLAGS += -pedantic
+          CXX23FLAGS += -pedantic
+          CXX26FLAGS += -pedantic
       runner-makevars-macos:
         description: >
           Lines appended to the user Makevars on the macOS `runners` legs.
