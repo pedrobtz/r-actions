@@ -134,7 +134,7 @@ Every check belongs to exactly one tier.
 | `native` | ASan, valgrind, rchk, lto, analyzers, gctorture at the quick step, cran-special | 6 to 10 | label `ci:native` |
 | `platforms` | macOS and Windows R CMD check, and the package's `platforms.yml` | 2 to 4 | label `ci:platforms` |
 | `fuzz` | corpus replay, and a short libFuzzer run | 1 or 2 | label `ci:fuzz` |
-| `full` | everything: every tier, all containers, oldrel, `nosuggests`, `nold`, R-devel on Windows, gctorture at step 20 | the whole set | weekly schedule, dispatch, label `full-ci` |
+| `full` | everything: every tier, all containers, oldrel, `nosuggests`, `nold`, R-devel on Windows, gctorture at step 100 | the whole set | weekly schedule, dispatch, label `full-ci` |
 
 `smoke` is the default for pull requests. It is the safety net; see 3.3 for
 why it exists. A code pull request with no label costs 2 or 3 jobs instead

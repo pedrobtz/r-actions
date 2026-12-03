@@ -20,10 +20,12 @@ permissions:
   contents: read
 
 # Pull requests and pushes run the wide quick-step under a 10-minute budget;
-# past it the check fails. The schedule and a manual dispatch run step 20,
-# the sensitive setting, which can take hours: dispatch it on a branch with
-# `gh workflow run gctorture.yml --ref <branch>` before a release, or before
-# merging a change to PROTECTs or finalizers.
+# past it the check fails. The schedule and a manual dispatch run step 100,
+# the sensitive setting, which still takes the longest of any check: dispatch
+# it on a branch with `gh workflow run gctorture.yml --ref <branch>` before a
+# release, or before merging a change to PROTECTs or finalizers. Pass
+# `step: 20`, R's own recommendation, for a one-off run at the most sensitive
+# setting.
 jobs:
   gctorture:
     uses: pedrobtz/r-actions/.github/workflows/gctorture.yml@v1
@@ -67,7 +69,7 @@ jobs:
           fi
           # A job that reached timeout-minutes is `cancelled`; that is a
           # failure here too.
-          body="Scheduled gctorture at step 20 ended \`$RESULT\` on ${SHA:0:7}: $RUN"
+          body="Scheduled gctorture at step 100 ended \`$RESULT\` on ${SHA:0:7}: $RUN"
           if [ -n "$open" ]; then
             gh issue comment "$open" --repo "$REPO" --body "$body"
           else

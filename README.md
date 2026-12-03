@@ -956,8 +956,9 @@ jobs:
 ### `gctorture.yml` — GC Torture
 
 Runs the test suite under R-release with `gctorture2()`, forcing a garbage
-collection every `step` allocations (20 by default). Any unprotected `SEXP` that lives
-across an allocating call will corrupt memory and surface as a test failure or
+collection every `step` allocations (100 by default; 20, R's own
+recommendation, before 2026-12-03). Any unprotected `SEXP` that lives across
+an allocating call will corrupt memory and surface as a test failure or
 crash. Runtime complement to the static `rchk` job.
 
 ```yaml
@@ -983,23 +984,28 @@ jobs:
 **Raise `step` before you raise the timeout.** Cost scales as roughly
 `1/step`, and the measurements are not close — on a package with a
 3,000-assertion suite, one test file took 97s at step 20, 11s at 100 and 2.6s
-at 500, and its whole suite took 88 to 107 minutes at 20:
+at 500, and its whole suite took 88 to 107 minutes at 20. That is why the
+default is 100 (since 2026-12-03; it was 20), where the same suite took
+18m38s. Raise it further if 100 is still too slow:
 
 ```yaml
 jobs:
   gctorture:
     uses: pedrobtz/r-actions/.github/workflows/gctorture.yml@v1
     with:
-      step: 100
+      step: 300
 ```
+
+Or lower it for a one-off run at the most sensitive setting, R's own
+recommendation, `step: 20`.
 
 What a larger step gives up is sensitivity, not coverage: every path still
 runs, and a suite of any size still forces many thousands of collections. An
 unprotected `SEXP` is caught when a collection lands while it is live, so a
-larger step widens the window it can hide in. Prefer 100 over not running this
-job at all.
+larger step widens the window it can hide in. Prefer a wider step over not
+running this job at all.
 
-Or keep 20 and pay for it only on a schedule or a dispatch, not on every push.
+Or keep 100 and pay for it only on a schedule or a dispatch, not on every push.
 `profile: quick` runs at `quick-step` (500 by default) instead of `step`, so
 pull requests and main get the wide step and the full runs the sensitive one; see [Quick by default, full on demand](#quick-by-default-full-on-demand).
 
@@ -1030,16 +1036,16 @@ sets `NOT_CRAN`, so anything behind `skip_on_cran()` *will* run here — and
 tests that check limits (row counts, column caps, file sizes) rather than
 memory safety cost this job a great deal and tell it nothing.
 
-#### Wide on pull requests, step 20 on a schedule
+#### Wide on pull requests, step 100 on a schedule
 
-Step 20 on every merge can still cost an hour or two each time. Another
+Step 100 on every merge is still the slowest job each time. Another
 split runs a wide step under a short budget on every pull request and push,
-and step 20 on a schedule, or by hand before a release.
+and step 100 on a schedule, or by hand before a release.
 [`examples/gctorture.yml`](examples/gctorture.yml) does that: `quick` with
 `test-timeout-minutes: 10` on pushes and pull requests, `full` on `schedule`
 and `workflow_dispatch`, daily while in active development and weekly after.
 
-`gh workflow run gctorture.yml --ref <branch>` runs step 20 on a branch:
+`gh workflow run gctorture.yml --ref <branch>` runs step 100 on a branch:
 before a release, and before merging a change to `PROTECT`s or finalizers.
 A scheduled failure notifies only whoever last edited the `cron` line, and
 GitHub disables schedules after 60 days without repository activity. So the
@@ -1996,7 +2002,7 @@ base, not the branch alone. Across three packages that second run was 28 to
 | Workflow | `quick` | `full` (the default) |
 |---|---|---|
 | `r-cmd-check.yml` | `quick-runners` (Ubuntu, R-release) and `quick-containers` (`clang23`); no `nosuggests` or `nold` | `runners`, `containers`, and `nosuggests` and `nold` when on |
-| `gctorture.yml` | `quick-step` (500) | `step` (20) |
+| `gctorture.yml` | `quick-step` (500) | `step` (100) |
 | `sanitizers.yml` | UBSan only | UBSan, and the `asan` job when on |
 | `valgrind.yml` | skipped | runs |
 | `cran-special.yml` | skipped | `rcnst`, `rlibro` and `vnu` |
@@ -2408,7 +2414,7 @@ concurrency:
 # `profile` goes to the three workflows it changes: quick skips the asan
 # containers, valgrind and cran-special. lto, rchk and analyzers take minutes
 # either way and run on every pull request push. gctorture has its own caller,
-# gctorture.yml, with step 20 on a schedule.
+# gctorture.yml, with step 100 on a schedule.
 jobs:
   sanitizers:
     uses: pedrobtz/r-actions/.github/workflows/sanitizers.yml@v1
@@ -2441,8 +2447,8 @@ in parallel.
 
 Copy [`examples/gctorture.yml`](examples/gctorture.yml) as well, as
 `.github/workflows/gctorture.yml`. It runs gctorture at the wide step under a
-10-minute budget on every push, and at step 20 on a schedule that files an
-issue when it fails; see [Wide on pull requests, step 20 on a schedule](#wide-on-pull-requests-step-20-on-a-schedule).
+10-minute budget on every push, and at step 100 on a schedule that files an
+issue when it fails; see [Wide on pull requests, step 100 on a schedule](#wide-on-pull-requests-step-100-on-a-schedule).
 
 ### Run a subset
 
