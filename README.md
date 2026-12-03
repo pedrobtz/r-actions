@@ -1986,6 +1986,16 @@ A documentation-only change still builds the site, so the job does not test
 | `deploy` | `true` | deploy from the default branch and from releases |
 | `branch` | `gh-pages` | branch the site is deployed to |
 | `timeout-minutes` | `30` | timeout for the job |
+| `manylinux` | `false` | install CRAN binaries from Posit Package Manager's manylinux repository, which need no system packages |
+
+From the repository for the runner's Ubuntu release, pak installs every
+system requirement a dependency declares, build-time headers included, even
+though the package arrives as a binary. For one package's site that was 17
+apt packages: `libuv1-dev` and `cmake` for fs, a second pandoc, image
+libraries. On a slow Ubuntu mirror that step timed the job out.
+`manylinux: true` takes binaries from the manylinux repository instead. They
+bundle the libraries they link, so pak skips their system requirements. A
+package that has to build from source still gets its own.
 
 ### Quick by default, full on demand
 
