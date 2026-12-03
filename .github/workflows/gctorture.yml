@@ -19,13 +19,18 @@ on:
         default: true
       step:
         description: >
-          Force a garbage collection every `step` allocations. The default of
-          20 is R's own recommendation and the most sensitive setting.
+          Force a garbage collection every `step` allocations. The default is
+          100. It was 20, R's own recommendation and the most sensitive
+          setting, until 2026-12-03, when the portfolio moved its sensitive
+          runs to 100: at 20 the job took 36 minutes to over two hours across
+          packages (62 minutes on zuffi), and 100 still runs every allocation
+          path under collection pressure. Pass `step: 20` for a one-off run at
+          the most sensitive setting.
 
-          Raise it when the job takes longer than anyone will wait for. Cost
-          falls steeply at first and then flattens, because a fixed part of
-          the job -- checkout, dependency install, compile -- is not affected
-          by the setting at all. Measured on a package with a 3,000-assertion
+          Raise it further when the job takes longer than anyone will wait
+          for. Cost falls steeply at first and then flattens, because a fixed
+          part of the job -- checkout, dependency install, compile -- is not
+          affected by the setting at all. Measured on a package with a 3,000-assertion
           suite, one run each on the same runner image: 82m30s at step 20,
           18m38s at 100, 9m52s at 300, 5m44s at 500.
 
@@ -41,11 +46,10 @@ on:
           runs, and a suite of any size still forces many thousands of
           collections. An unprotected SEXP is caught only when a collection
           lands while it is live, so a larger step widens the window it can
-          hide in. Prefer a wide step over not running this job at all, and
-          pair it with a weekly run at 20 if the budget allows.
+          hide in. Prefer a wide step over not running this job at all.
         type: number
         required: false
-        default: 20
+        default: 100
       profile:
         description: >
           `quick` runs at `quick-step` in place of `step`. Anything else,
@@ -53,8 +57,8 @@ on:
           the same meaning, as r-cmd-check.yml's.
 
           This job is usually the one a pull request waits on: at step 20 it
-          can take an hour or more where every other check here takes
-          minutes. A caller passing
+          took an hour or more where every other check here takes minutes,
+          and at the default of 100 it is still the slowest. A caller passing
           `github.event_name == 'pull_request' && 'quick' || 'full'` gets the
           wide step on each push and the sensitive one once per merge.
 
