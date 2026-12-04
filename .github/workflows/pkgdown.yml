@@ -68,6 +68,16 @@ on:
         type: number
         required: false
         default: 30
+      manylinux:
+        description: >
+          Install CRAN packages from Posit Package Manager's manylinux
+          repository instead of the one for the runner's Ubuntu release.
+          Its binaries bundle the libraries they link, so pak installs no
+          system packages for them; a package built from source still gets
+          its system requirements.
+        type: boolean
+        required: false
+        default: false
 
 name: pkgdown
 
@@ -81,6 +91,17 @@ jobs:
       contents: write
     env:
       GITHUB_PAT: ${{ github.token }}
+      # setup-r keeps an RSPM that is already set; empty, it picks the
+      # repository for the runner's Ubuntu release. From that one pak
+      # installs every system requirement a dependency declares, build-time
+      # headers included, though the package arrives as a binary: 17 apt
+      # packages (73 MB) for zufft's site, among them libuv1-dev and cmake
+      # for fs and a second pandoc. pak (0.11.2) skips them for manylinux
+      # binaries, which carry their libraries in libs/.libs (measured: fs
+      # bundles libuv, fftwtools libfftw3). The apt step took 1 s on one
+      # zufft run and timed the job out after 23 min on the next, on a slow
+      # Azure Ubuntu mirror (2026-12-03).
+      RSPM: ${{ inputs.manylinux && 'https://packagemanager.posit.co/cran/__linux__/manylinux_2_28/latest' || '' }}
     steps:
       - uses: actions/checkout@v7
 
