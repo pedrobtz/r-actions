@@ -1924,6 +1924,60 @@ Two settings on the caller's side:
 | `file` | `CRAN-SUBMISSION` | path of the submission record |
 | `bump` | `true` | open the `<version>.9000` pull request |
 
+### `cran-checks.yml` — read CRAN's check results every day
+
+CRAN re-checks every published package on its own farm, on flavours and
+additional checks (valgrind, the sanitizers, M1mac, noLD, musl) that no CI
+here reproduces. A problem there comes with a fix-before date, and CRAN emails
+only once that date is set. This workflow reads the results daily and keeps
+one issue per package:
+
+- **opened** when a flavour reports `min-severity` or worse (`NOTE` by
+  default), an additional check lists the package, CRAN sets a deadline, or
+  the package is archived;
+- **updated** when the findings change: the body is replaced with the current
+  table and CRAN's output, and a comment says what changed, since an edit
+  notifies nobody;
+- **closed** when every check is OK again.
+
+A run that finds what the issue already reports touches nothing, so a
+problem that lasts a month is one issue and one notification, not thirty.
+Closing the issue as *not planned* silences those findings until they change,
+for a NOTE you have decided to live with until the next release.
+
+```yaml
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+name: cran-checks
+
+jobs:
+  cran-checks:
+    uses: pedrobtz/r-actions/.github/workflows/cran-checks.yml@v1
+    permissions:
+      issues: write
+```
+
+It reads CRAN's own data with base R (`tools::CRAN_package_db()`,
+`CRAN_check_results()`, `CRAN_check_details()`, `CRAN_check_issues()`): four
+downloads, no package to install, about a minute a run. It **never fails the
+check**: a package not yet on CRAN passes quietly, and a CRAN outage is a
+warning that leaves the issue as it was.
+
+| Input | Default | |
+| --- | --- | --- |
+| `package` | `Package:` in DESCRIPTION | the package to look up |
+| `min-severity` | `NOTE` | `NOTE`, `WARNING`, `ERROR` or `FAILURE`; additional checks, deadlines and archival always count |
+| `label` | `cran-alert` | the issue's label, created if missing |
+| `on-problem` | `issue` | `summary` only writes the job summary |
+
+Until December 2026 one job in a private repository watched every package; it
+stopped for a month when that repository ran out of Actions minutes. Each
+package watching itself runs on public minutes, and its issue is where the
+package's other work is tracked.
+
 ### `pkgdown.yml` — the site, without the agent instructions
 
 Builds the pkgdown site and deploys it to `gh-pages`, as r-lib's
@@ -2391,6 +2445,13 @@ jobs:
 Copy [`examples/vendor-upstream.yml`](examples/vendor-upstream.yml) into your
 package as `.github/workflows/vendor-upstream.yml` and point it at the
 upstream repository.
+
+### Watching CRAN's checks
+
+Copy [`examples/cran-checks.yml`](examples/cran-checks.yml) into your package
+as `.github/workflows/cran-checks.yml`, with a minute of its own in the cron
+line. It is harmless before the first release: a package not on CRAN passes
+quietly.
 
 ### Testing reverse dependencies
 

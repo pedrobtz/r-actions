@@ -1,0 +1,305 @@
+# Files CRAN's check results for a published package as an issue, so that
+# they are read.
+#
+# CRAN re-checks published packages on its own farm, on flavours and
+# additional checks (valgrind, the sanitizers, M1mac, noLD, musl) that no CI
+# reproduces, and a problem there comes with a fix-before date. CRAN emails
+# the maintainer once a deadline is set; until then the only signal is the
+# results page. Until December 2026 one job in a private repository watched
+# every package; it stopped for a month when that repository ran out of
+# Actions minutes, and nobody noticed. Each package now watches itself, on
+# public minutes.
+#
+# It reads CRAN's own data with base R (`tools::CRAN_package_db()`,
+# `CRAN_check_results()`, `CRAN_check_details()`, `CRAN_check_issues()`):
+# four downloads, no package to install. It keeps one issue per package,
+# opened when a problem appears, updated with a comment when the findings
+# change, and closed when every check is OK again. Run it daily: CRAN
+# refreshes its results daily, and a deadline is usually two weeks away.
+#
+# It writes issues, so it is an opt-in workflow of its own (see report.yml):
+# a reusable workflow cannot be granted more than its caller holds.
+#
+#   on:
+#     schedule:
+#       - cron: "23 7 * * *"
+#     workflow_dispatch:
+#   jobs:
+#     cran-checks:
+#       uses: pedrobtz/r-actions/.github/workflows/cran-checks.yml@v1
+#       permissions:
+#         issues: write
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: >
+          The package to look up on CRAN. Defaults to `Package:` in the
+          repository's DESCRIPTION.
+        type: string
+        required: false
+        default: ""
+      min-severity:
+        description: >
+          The least check status that counts as a problem on a flavour:
+          `NOTE` (the default), `WARNING`, `ERROR` or `FAILURE`. An
+          additional-check issue, a CRAN deadline and archival always count.
+        type: string
+        required: false
+        default: NOTE
+      label:
+        description: The label of the issue this keeps.
+        type: string
+        required: false
+        default: cran-alert
+      on-problem:
+        description: >
+          `issue` (the default) opens, updates and closes the package's
+          issue; `summary` only writes the job summary. The job summary of a
+          scheduled run is not a place anyone looks, so `summary` is for
+          trying the workflow out.
+        type: string
+        required: false
+        default: issue
+
+name: cran-checks
+
+permissions:
+  issues: write
+
+jobs:
+  cran-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: CRAN check results
+    steps:
+      - name: Check the inputs
+        env:
+          SEVERITY: ${{ inputs.min-severity }}
+          MODE: ${{ inputs.on-problem }}
+        run: |
+          case "$SEVERITY" in
+            NOTE|WARNING|ERROR|FAILURE) ;;
+            *) echo "::error::min-severity must be NOTE, WARNING, ERROR or FAILURE, not \`${SEVERITY}\`"; exit 1 ;;
+          esac
+          case "$MODE" in
+            issue|summary) ;;
+            *) echo "::error::on-problem must be \`issue\` or \`summary\`, not \`${MODE}\`"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: DESCRIPTION
+          sparse-checkout-cone-mode: false
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+
+      # Writes `state` (ok, problem, absent or unknown), `package`, `version`,
+      # `fingerprint` and `summary` to GITHUB_OUTPUT, and the issue body to
+      # BODY. `fingerprint` names the findings, not their wording or the
+      # date, so a run that finds the same problems leaves the issue alone.
+      # R_CRAN_WEB, which base R reads, points the lookups at fixtures in
+      # tests/check-cran-checks.sh.
+      - name: Read CRAN's results
+        id: evaluate
+        env:
+          PACKAGE: ${{ inputs.package }}
+          SEVERITY: ${{ inputs.min-severity }}
+          BODY: ${{ runner.temp }}/cran-checks-body.md
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: Rscript {0}
+        run: |
+          out <- Sys.getenv("GITHUB_OUTPUT")
+          put <- function(key, value) {
+            cat(sprintf("%s=%s\n", key, value), file = out, append = TRUE)
+          }
+          pkg <- Sys.getenv("PACKAGE")
+          if (!nzchar(pkg)) pkg <- unname(read.dcf("DESCRIPTION", "Package")[1, 1])
+          put("package", pkg)
+          web <- Sys.getenv("R_CRAN_WEB", "https://cran.r-project.org")
+          page <- sprintf("https://cran.r-project.org/web/checks/check_results_%s.html", pkg)
+          # A CRAN outage is not a problem with the package: the run warns,
+          # stays green and leaves the issue as it is.
+          lookup <- function(f) {
+            tryCatch(f(), error = function(e) {
+              cat(sprintf("::warning::CRAN lookup failed: %s\n", conditionMessage(e)))
+              put("state", "unknown")
+              quit(status = 0)
+            })
+          }
+          db <- lookup(tools::CRAN_package_db)
+          row <- db[db$Package == pkg, , drop = FALSE]
+          if (nrow(row) == 0L) {
+            # Not in the database: never published, or archived. The package
+            # page says which; CRAN keeps it for an archived package.
+            index <- tryCatch(
+              readLines(sprintf("%s/web/packages/%s/index.html", web, pkg), warn = FALSE),
+              error = function(e) character()
+            )
+            removed <- grep("removed from the CRAN repository", index, value = TRUE)
+            if (length(removed) == 0L) {
+              put("state", "absent")
+              put("summary", sprintf("%s is not on CRAN.", pkg))
+              quit(status = 0)
+            }
+            # The reason is a line of its own, "Archived on <date> as ...".
+            text <- trimws(gsub("<[^>]+>", "", index))
+            text <- gsub("&lsquo;|&rsquo;", "'", text)
+            text <- text[grepl("removed from the CRAN repository|^Archived on", text)]
+            put("state", "problem")
+            put("version", "archived")
+            put("fingerprint", "archived")
+            put("summary", sprintf("%s is archived on CRAN", pkg))
+            writeLines(c(
+              sprintf("<!-- r-actions:cran-checks:%s -->", pkg),
+              "<!-- r-actions:cran-checks:fingerprint:archived -->",
+              sprintf("## `%s` is archived on CRAN", pkg), "",
+              text, "",
+              sprintf("Package page: <https://cran.r-project.org/package=%s>", pkg), "",
+              sprintf("Found by %s.", Sys.getenv("RUN"))
+            ), Sys.getenv("BODY"))
+            quit(status = 0)
+          }
+          version <- row$Version[1]
+          deadline <- if ("Deadline" %in% names(row)) row$Deadline[1] else NA
+          deadline <- if (is.na(deadline) || !nzchar(deadline)) "" else deadline
+          put("version", version)
+          levels <- c("OK", "NOTE", "WARNING", "ERROR", "FAILURE")
+          least <- match(Sys.getenv("SEVERITY", "NOTE"), levels)
+          res <- lookup(tools::CRAN_check_results)
+          res <- res[res$Package == pkg, , drop = FALSE]
+          bad <- res[match(res$Status, levels, nomatch = 1L) >= least, , drop = FALSE]
+          bad <- bad[order(bad$Flavor), , drop = FALSE]
+          iss <- lookup(tools::CRAN_check_issues)
+          iss <- iss[iss$Package == pkg, , drop = FALSE]
+          iss <- iss[order(iss$kind), , drop = FALSE]
+          details <- if (nrow(bad) > 0L) {
+            d <- lookup(tools::CRAN_check_details)
+            d[d$Package == pkg & d$Flavor %in% bad$Flavor & d$Status != "OK", , drop = FALSE]
+          }
+          n_ok <- sum(res$Status == "OK")
+          if (nrow(bad) == 0L && nrow(iss) == 0L && !nzchar(deadline)) {
+            put("state", "ok")
+            put("summary", sprintf("%s %s: OK on %d of %d flavours.", pkg, version, n_ok, nrow(res)))
+            quit(status = 0)
+          }
+          checks <- if (length(details)) sort(unique(details$Check)) else character()
+          key <- c(
+            version, deadline,
+            paste(bad$Flavor, bad$Status), paste("check", checks), paste("issue", iss$kind)
+          )
+          f <- tempfile()
+          writeLines(key, f)
+          fingerprint <- substr(unname(tools::md5sum(f)), 1, 12)
+          counts <- table(factor(bad$Status, levels = levels))
+          parts <- c(
+            if (nzchar(deadline)) sprintf("fix by %s", deadline),
+            sprintf("%d %s", counts[counts > 0], names(counts)[counts > 0]),
+            if (nrow(iss)) sprintf("additional: %s", paste(unique(iss$kind), collapse = ", "))
+          )
+          summary <- sprintf("%s %s: %s", pkg, version, paste(parts, collapse = "; "))
+          put("state", "problem")
+          put("fingerprint", fingerprint)
+          put("summary", summary)
+          md <- function(x) gsub("|", "\\|", x, fixed = TRUE)
+          body <- c(
+            sprintf("<!-- r-actions:cran-checks:%s -->", pkg),
+            sprintf("<!-- r-actions:cran-checks:fingerprint:%s -->", fingerprint),
+            sprintf("## CRAN checks for `%s` %s", pkg, version), "",
+            if (nzchar(deadline)) c(sprintf("**CRAN asks for a fix by %s.**", deadline), ""),
+            sprintf("Results: <%s>. OK on %d of %d flavours.", page, n_ok, nrow(res)), ""
+          )
+          if (nrow(bad) > 0L) {
+            body <- c(body, "| Flavour | Version | Status |", "| --- | --- | --- |",
+                      sprintf("| %s | %s | %s |", bad$Flavor, bad$Version, bad$Status), "")
+            for (chk in checks) {
+              rows <- details[details$Check == chk, , drop = FALSE]
+              text <- rows$Output[1]
+              if (nchar(text) > 3000L) text <- paste0(substr(text, 1, 3000), "\n[...]")
+              body <- c(body,
+                sprintf("<details><summary>%s: %s on %s</summary>", md(chk),
+                        rows$Status[1], paste(rows$Flavor, collapse = ", ")),
+                "", "```", gsub("```", "'''", text, fixed = TRUE), "```", "", "</details>", "")
+            }
+          }
+          if (nrow(iss) > 0L) {
+            body <- c(body, "Additional checks:", "",
+                      sprintf("- %s: <%s>", iss$kind, iss$href), "")
+          }
+          body <- c(body,
+            "This issue is updated when the findings change and closed when every",
+            "check is OK again. Closing it as not planned silences these findings",
+            "until they change.", "",
+            sprintf("Found by %s.", Sys.getenv("RUN")))
+          writeLines(body, Sys.getenv("BODY"))
+
+      - name: Open, update or close the issue
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          LABEL: ${{ inputs.label }}
+          MODE: ${{ inputs.on-problem }}
+          STATE: ${{ steps.evaluate.outputs.state }}
+          PACKAGE: ${{ steps.evaluate.outputs.package }}
+          VERSION: ${{ steps.evaluate.outputs.version }}
+          FINGERPRINT: ${{ steps.evaluate.outputs.fingerprint }}
+          SUMMARY: ${{ steps.evaluate.outputs.summary }}
+          BODY: ${{ runner.temp }}/cran-checks-body.md
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # Everything arrives through the environment: CRAN's check output is
+        # text this repository did not write.
+        run: |
+          set -euo pipefail
+          summary_file=${GITHUB_STEP_SUMMARY:-/dev/null}
+          echo "${SUMMARY:-CRAN lookup failed; nothing changed.}" | tee -a "$summary_file"
+          if [ "$STATE" = problem ] && [ -s "$BODY" ]; then
+            { echo; cat "$BODY"; } >> "$summary_file"
+          fi
+          case "$STATE" in ok|problem) ;; *) exit 0 ;; esac
+          [ "$MODE" = issue ] || exit 0
+          marker="<!-- r-actions:cran-checks:${PACKAGE} -->"
+          find_issue() {   # $1: open or closed; prints "number reason body-fingerprint"
+            gh issue list --repo "$REPO" --label "$LABEL" --state "$1" --limit 100 \
+              --json number,body,stateReason \
+              --jq "map(select(.body | contains(\"${marker}\"))) | .[0] // empty | \"\(.number) \(.stateReason) \(.body | capture(\"fingerprint:(?<f>[^ ]+) -->\").f // \"\")\""
+          }
+          open=$(find_issue open)
+          if [ "$STATE" = ok ]; then
+            if [ -n "$open" ]; then
+              gh issue close "${open%% *}" --repo "$REPO" \
+                --comment "Every CRAN check is OK again for ${PACKAGE} ${VERSION}: ${RUN}"
+              echo "closed #${open%% *}"
+            fi
+            exit 0
+          fi
+          title="CRAN checks: ${SUMMARY}"
+          if [ -n "$open" ]; then
+            number=${open%% *} had=${open##* }
+            if [ "$had" = "$FINGERPRINT" ]; then
+              echo "#${number} already reports these findings"
+              exit 0
+            fi
+            # The body is replaced, so the issue always shows the current
+            # findings, and a comment says what changed, because an edit
+            # notifies nobody.
+            gh issue edit "$number" --repo "$REPO" --title "$title" --body-file "$BODY" >/dev/null
+            gh issue comment "$number" --repo "$REPO" --body "The findings changed: ${SUMMARY}. ${RUN}"
+            echo "updated #${number}"
+            exit 0
+          fi
+          closed=$(find_issue closed)
+          if [ -n "$closed" ]; then
+            read -r number reason had <<< "$closed"
+            # Closed as not planned is a decision about these findings; a
+            # daily run should not argue with it until they change.
+            if [ "$reason" = NOT_PLANNED ] && [ "$had" = "$FINGERPRINT" ]; then
+              echo "#${number} was closed as not planned for these findings; leaving it closed"
+              exit 0
+            fi
+          fi
+          gh label create "$LABEL" --repo "$REPO" --color B60205 \
+            --description "Filed by the scheduled cran-checks run" --force >/dev/null
+          gh issue create --repo "$REPO" --label "$LABEL" --title "$title" --body-file "$BODY"
