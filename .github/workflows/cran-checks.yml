@@ -61,6 +61,17 @@ on:
         type: string
         required: false
         default: issue
+      assignees:
+        description: >
+          Comma-separated logins the issue is assigned to when it is opened
+          or reopened, and @mentioned when its findings change. Empty, the
+          default, means the repository's owner; `none` assigns and mentions
+          nobody. GitHub Mobile pushes an assignment and a mention, not a new
+          issue in a watched repository, so without them the alert waits in
+          the web inbox.
+        type: string
+        required: false
+        default: ""
 
 name: cran-checks
 
@@ -249,6 +260,8 @@ jobs:
           SUMMARY: ${{ steps.evaluate.outputs.summary }}
           BODY: ${{ runner.temp }}/cran-checks-body.md
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ASSIGNEES: ${{ inputs.assignees }}
+          OWNER: ${{ github.repository_owner }}
         # Everything arrives through the environment: CRAN's check output is
         # text this repository did not write.
         run: |
@@ -276,6 +289,20 @@ jobs:
             exit 0
           fi
           title="CRAN checks: ${SUMMARY}"
+          case "$ASSIGNEES" in
+            none) people="" ;;
+            "") people=$OWNER ;;
+            *) people=$(printf '%s' "$ASSIGNEES" | tr -d ' ') ;;
+          esac
+          mention=""
+          for who in ${people//,/ }; do mention="${mention}@${who} "; done
+          # An owner that is an organisation cannot be assigned. That is a
+          # warning, not a reason to lose the issue.
+          assign() {   # $1: issue number
+            [ -n "$people" ] || return 0
+            gh issue edit "$1" --repo "$REPO" --add-assignee "$people" >/dev/null \
+              || echo "::warning::Could not assign #$1 to ${people}."
+          }
           if [ -n "$open" ]; then
             number=${open%% *} had=${open##* }
             if [ "$had" = "$FINGERPRINT" ]; then
@@ -284,9 +311,10 @@ jobs:
             fi
             # The body is replaced, so the issue always shows the current
             # findings, and a comment says what changed, because an edit
-            # notifies nobody.
+            # notifies nobody. The mention is what reaches a phone.
             gh issue edit "$number" --repo "$REPO" --title "$title" --body-file "$BODY" >/dev/null
-            gh issue comment "$number" --repo "$REPO" --body "The findings changed: ${SUMMARY}. ${RUN}"
+            gh issue comment "$number" --repo "$REPO" --body "${mention}The findings changed: ${SUMMARY}. ${RUN}"
+            assign "$number"
             echo "updated #${number}"
             exit 0
           fi
@@ -299,7 +327,18 @@ jobs:
               echo "#${number} was closed as not planned for these findings; leaving it closed"
               exit 0
             fi
+            # Otherwise the problem is back, or was closed while CRAN still
+            # showed it: reopen the package's issue rather than file a second
+            # one, so its history stays in one place.
+            gh issue reopen "$number" --repo "$REPO" >/dev/null
+            gh issue edit "$number" --repo "$REPO" --title "$title" --body-file "$BODY" >/dev/null
+            gh issue comment "$number" --repo "$REPO" --body "${mention}Reopened: ${SUMMARY}. ${RUN}"
+            assign "$number"
+            echo "reopened #${number}"
+            exit 0
           fi
           gh label create "$LABEL" --repo "$REPO" --color B60205 \
             --description "Filed by the scheduled cran-checks run" --force >/dev/null
-          gh issue create --repo "$REPO" --label "$LABEL" --title "$title" --body-file "$BODY"
+          url=$(gh issue create --repo "$REPO" --label "$LABEL" --title "$title" --body-file "$BODY")
+          echo "opened ${url}"
+          assign "${url##*/}"

@@ -98,6 +98,19 @@ jobs:
           /tmp/cran-checks/bin/pip install --quiet pyyaml
           PATH="/tmp/cran-checks/bin:$PATH" bash tests/check-cran-checks.sh
 
+  cran-accepted:
+    name: an accepted release is closed out once, and only once accepted
+    # Wrong, it merges a development bump before CRAN accepts the version,
+    # or files a second reminder every morning.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run cran-accepted.yml's steps through their cases
+        run: |
+          python3 -m venv /tmp/cran-accepted
+          /tmp/cran-accepted/bin/pip install --quiet pyyaml
+          PATH="/tmp/cran-accepted/bin:$PATH" bash tests/check-cran-accepted.sh
+
   vendor:
     name: vendor guard asks for the manifest exactly when it should
     # Wrong in one direction, a legitimate patch edit goes red and people

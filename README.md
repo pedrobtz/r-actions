@@ -1934,16 +1934,21 @@ one issue per package:
 
 - **opened** when a flavour reports `min-severity` or worse (`NOTE` by
   default), an additional check lists the package, CRAN sets a deadline, or
-  the package is archived;
+  the package is archived, and **assigned** to the repository's owner;
 - **updated** when the findings change: the body is replaced with the current
-  table and CRAN's output, and a comment says what changed, since an edit
-  notifies nobody;
-- **closed** when every check is OK again.
+  table and CRAN's output, and a comment that @mentions the owner says what
+  changed, since an edit notifies nobody;
+- **closed** when every check is OK again, and **reopened**, not duplicated,
+  when a problem comes back or the issue was closed while CRAN still showed
+  it.
 
 A run that finds what the issue already reports touches nothing, so a
 problem that lasts a month is one issue and one notification, not thirty.
 Closing the issue as *not planned* silences those findings until they change,
 for a NOTE you have decided to live with until the next release.
+
+The assignment and the mention are what reach a phone: GitHub Mobile pushes
+those, not a new issue in a repository you watch.
 
 ```yaml
 on:
@@ -1972,11 +1977,49 @@ warning that leaves the issue as it was.
 | `min-severity` | `NOTE` | `NOTE`, `WARNING`, `ERROR` or `FAILURE`; additional checks, deadlines and archival always count |
 | `label` | `cran-alert` | the issue's label, created if missing |
 | `on-problem` | `issue` | `summary` only writes the job summary |
+| `assignees` | the repository's owner | comma-separated logins to assign and mention; `none` for nobody |
 
 Until December 2026 one job in a private repository watched every package; it
 stopped for a month when that repository ran out of Actions minutes. Each
 package watching itself runs on public minutes, and its issue is where the
 package's other work is tracked.
+
+### `cran-accepted.yml` — close out a release once CRAN publishes it
+
+`cran-release.yml` opens the `post-release-<version>` pull request when the
+submission is committed, and it waits there for CRAN. This notices the
+acceptance on a schedule, from CRAN's own `DESCRIPTION` for the package
+(`Version:` equal to the one in `CRAN-SUBMISSION`), and then:
+
+1. merges the `post-release-<version>` pull request, with a `[skip ci]`
+   subject. Where a ruleset or a conflict refuses the merge, it comments on
+   the pull request once, @mentioning the owner, and leaves it;
+2. closes the open issue titled `v<version>`;
+3. keeps one `cran-release` issue, "CRAN release reminder: open from
+   <date>", dated `reminder-days` (42) after the publication, closing any
+   older one.
+
+Each step looks before it writes, so the daily runs after the close-out do
+nothing. Run it as a second job beside `cran-checks.yml`, with the permissions
+it writes with; pin it by commit SHA, as `cran-release.yml` is:
+
+```yaml
+  cran-accepted:
+    uses: pedrobtz/r-actions/.github/workflows/cran-accepted.yml@<sha> # v1.52.0
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+```
+
+| Input | Default | |
+| --- | --- | --- |
+| `file` | `CRAN-SUBMISSION` | the submission record |
+| `merge` | `true` | merge the post-release pull request |
+| `close-version-issue` | `true` | close the `v<version>` issue |
+| `reminder` | `true` | keep the dated `cran-release` reminder |
+| `reminder-days` | `42` | days from publication to the next submission |
+| `assignees` | the repository's owner | who is @mentioned when the merge is refused; `none` for nobody |
 
 ### `pkgdown.yml` — the site, without the agent instructions
 
@@ -2451,7 +2494,7 @@ upstream repository.
 Copy [`examples/cran-checks.yml`](examples/cran-checks.yml) into your package
 as `.github/workflows/cran-checks.yml`, with a minute of its own in the cron
 line. It is harmless before the first release: a package not on CRAN passes
-quietly.
+quietly, and with no `CRAN-SUBMISSION` the close-out has nothing to do.
 
 ### Testing reverse dependencies
 

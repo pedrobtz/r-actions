@@ -151,6 +151,7 @@ if [ "$1 $2" = "issue list" ]; then
   file="$GH_FIXTURES/$state.json"; [ -f "$file" ] || echo '[]' > "$file"
   jq -r "$expr" "$file"
 fi
+if [ "$1 $2" = "issue create" ]; then echo "https://github.com/o/r/issues/42"; fi
 SH
 chmod +x "$work/bin/gh"
 
@@ -162,14 +163,16 @@ run_issue() {   # $1 case, $2 state, $3 fingerprint, $4 open JSON, $5 closed JSO
   printf '%s' "${4:-[]}" > "$d/open.json"; printf '%s' "${5:-[]}" > "$d/closed.json"
   echo "## body" > "$d/body.md"; : > "$d/gh.log"
   env PATH="$work/bin:$PATH" GH_LOG="$d/gh.log" GH_FIXTURES="$d" GH_TOKEN=x REPO=o/r \
-    LABEL=cran-alert MODE="${6:-issue}" STATE="$2" PACKAGE=notepkg VERSION=0.1.0 \
+    LABEL=cran-alert MODE="${6:-issue}" OWNER=owner ASSIGNEES="${ASSIGN:-}" STATE="$2" PACKAGE=notepkg VERSION=0.1.0 \
     FINGERPRINT="$3" SUMMARY="notepkg 0.1.0: 2 NOTE" BODY="$d/body.md" RUN=https://run/9 \
     GITHUB_STEP_SUMMARY="$d/summary" bash "$work/issue.sh" > "$d/log" 2>&1 || echo "exit $?" >> "$d/log"
 }
 calls() { grep -v '^issue list' "$work/i-$1/gh.log" | cut -d' ' -f1-2 | tr '\n' ',' ; }
 
 run_issue new problem aaa
-[ "$(calls new)" = "label create,issue create," ] && ok "a new problem opens an issue" || bad "new: [$(calls new)] $(cat "$work/i-new/log")"
+[ "$(calls new)" = "label create,issue create,issue edit," ] && ok "a new problem opens an issue" || bad "new: [$(calls new)] $(cat "$work/i-new/log")"
+grep -q '^issue edit 42 --repo o/r --add-assignee owner' "$work/i-new/gh.log" && ok "the new issue is assigned to the owner" \
+  || bad "assignment: $(cat "$work/i-new/gh.log")"
 
 same="[{\"number\":7,\"stateReason\":null,\"body\":\"$(issue_body notepkg aaa)\"}]"
 run_issue same problem aaa "$same"
@@ -177,12 +180,14 @@ run_issue same problem aaa "$same"
   || bad "same: [$(calls same)] $(cat "$work/i-same/log")"
 
 run_issue changed problem bbb "$same"
-[ "$(calls changed)" = "issue edit,issue comment," ] && ok "changed findings edit the body and comment" \
+[ "$(calls changed)" = "issue edit,issue comment,issue edit," ] && ok "changed findings edit the body and comment" \
   || bad "changed: [$(calls changed)] $(cat "$work/i-changed/log")"
+grep -q '^issue comment 7 .*--body @owner The findings changed' "$work/i-changed/gh.log" && ok "the change comment mentions the owner" \
+  || bad "mention: $(grep comment "$work/i-changed/gh.log")"
 
 other="[{\"number\":8,\"stateReason\":null,\"body\":\"$(issue_body otherpkg aaa)\"}]"
 run_issue other problem aaa "$other"
-[ "$(calls other)" = "label create,issue create," ] && ok "another package's issue is not this one" \
+[ "$(calls other)" = "label create,issue create,issue edit," ] && ok "another package's issue is not this one" \
   || bad "other: [$(calls other)]"
 
 run_issue fixed ok "" "$same"
@@ -195,8 +200,19 @@ np="[{\"number\":5,\"stateReason\":\"NOT_PLANNED\",\"body\":\"$(issue_body notep
 run_issue silenced problem aaa "" "$np"
 [ -z "$(calls silenced)" ] && ok "closed as not planned silences the same findings" || bad "silenced: [$(calls silenced)]"
 run_issue reopened problem bbb "" "$np"
-[ "$(calls reopened)" = "label create,issue create," ] && ok "new findings after not planned open an issue" \
+[ "$(calls reopened)" = "issue reopen,issue edit,issue comment,issue edit," ] && ok "new findings after not planned reopen the issue" \
   || bad "reopened: [$(calls reopened)]"
+
+done_="[{\"number\":6,\"stateReason\":\"COMPLETED\",\"body\":\"$(issue_body notepkg aaa)\"}]"
+run_issue back problem aaa "" "$done_"
+[ "$(calls back)" = "issue reopen,issue edit,issue comment,issue edit," ] && grep -q '^issue reopen 6 ' "$work/i-back/gh.log" \
+  && ok "closed as completed while still failing reopens, not duplicates" || bad "back: [$(calls back)]"
+
+ASSIGN=none run_issue nobody problem aaa
+[ "$(calls nobody)" = "label create,issue create," ] && ok "assignees none assigns nobody" || bad "nobody: [$(calls nobody)]"
+ASSIGN="ann, bob" run_issue two problem bbb "$same"
+grep -q -- '--add-assignee ann,bob' "$work/i-two/gh.log" && grep -q -- '--body @ann @bob The findings' "$work/i-two/gh.log" \
+  && ok "listed assignees are assigned and mentioned" || bad "two: $(cat "$work/i-two/gh.log")"
 
 run_issue unknown unknown ""
 [ ! -s "$work/i-unknown/gh.log" ] && ok "an outage calls nothing" || bad "unknown: $(cat "$work/i-unknown/gh.log")"
