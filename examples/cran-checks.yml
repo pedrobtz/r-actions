@@ -1,0 +1,17 @@
+# Files CRAN's check results for the package as one issue: opened when a
+# flavour, an additional check or a deadline needs attention, updated when the
+# findings change, closed when every check is OK again. Daily, because CRAN
+# refreshes its results daily and a deadline is usually two weeks away; a
+# package not yet on CRAN passes quietly.
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+name: cran-checks
+
+jobs:
+  cran-checks:
+    uses: pedrobtz/r-actions/.github/workflows/cran-checks.yml@v1
+    permissions:
+      issues: write

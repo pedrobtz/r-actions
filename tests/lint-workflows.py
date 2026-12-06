@@ -16,6 +16,7 @@ WORKFLOWS = pathlib.Path(".github/workflows")
 # one needs. Anything else must be read-only.
 WRITERS = {
     "coverage.yml": {"contents": "write"},
+    "cran-checks.yml": {"issues": "write"},
     "cran-release.yml": {"contents": "write", "pull-requests": "write"},
     "pkgdown.yml": {"contents": "write"},
     "release.yml": {"contents": "write"},
@@ -33,6 +34,7 @@ GATED = {
 }
 UNGATED = {
     "assurance.yml": "the file it checks is Markdown under a dot directory, which the gate calls documentation",
+    "cran-checks.yml": "it runs on a schedule, where there is no diff",
     "cran-release.yml": "it runs on a push that changes CRAN-SUBMISSION, never on a diff of code",
     "coverage.yml": "its job summary and badge are wanted on every change",
     "pkgdown.yml": "it builds the documentation, so a documentation-only change is the one it must run on",
