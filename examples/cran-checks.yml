@@ -1,8 +1,14 @@
-# Files CRAN's check results for the package as one issue: opened when a
-# flavour, an additional check or a deadline needs attention, updated when the
-# findings change, closed when every check is OK again. Daily, because CRAN
-# refreshes its results daily and a deadline is usually two weeks away; a
-# package not yet on CRAN passes quietly.
+# Two daily jobs for a package on CRAN, at a minute of its own.
+#
+# cran-checks files CRAN's check results as one issue: opened (and assigned
+# to the repository owner) when a flavour, an additional check or a deadline
+# needs attention, updated with an @mention when the findings change, closed
+# when every check is OK again. A package not yet on CRAN passes quietly.
+#
+# cran-accepted closes out a release once CRAN publishes the version in
+# CRAN-SUBMISSION: it merges cran-release.yml's post-release pull request,
+# closes the v<version> issue and dates the next submission reminder. It
+# writes contents, so pin it by commit SHA, as cran-release.yml is.
 on:
   schedule:
     - cron: "23 7 * * *"
@@ -14,4 +20,11 @@ jobs:
   cran-checks:
     uses: pedrobtz/r-actions/.github/workflows/cran-checks.yml@v1
     permissions:
+      issues: write
+
+  cran-accepted:
+    uses: pedrobtz/r-actions/.github/workflows/cran-accepted.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
       issues: write

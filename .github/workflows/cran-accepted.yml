@@ -1,0 +1,226 @@
+# Closes out a CRAN release once CRAN publishes it.
+#
+# cran-release.yml tags the submission and opens the `post-release-<version>`
+# pull request when CRAN-SUBMISSION is committed; that pull request waits for
+# CRAN to accept the version. This notices the acceptance, on a schedule, and
+# does what a person did by hand after the email:
+#
+#   * merges the `post-release-<version>` pull request (`<version>.9000` and
+#     the development NEWS heading); where a ruleset or a conflict stops the
+#     merge, it comments on the pull request with an @mention instead, once;
+#   * closes the open issue titled `v<version>`, the version's tracking issue;
+#   * replaces the `cran-release` reminder with one dated six weeks after the
+#     publication, the portfolio's floor between submissions.
+#
+# Acceptance is read from CRAN's own DESCRIPTION for the package, which CRAN
+# serves as text: `Version:` equal to the one in CRAN-SUBMISSION means it is
+# published. Every step looks before it writes, so the daily run after the
+# close-out does nothing.
+#
+# It writes contents, pull requests and issues, so it is a workflow of its
+# own, called as a second job beside cran-checks.yml's watcher, which keeps
+# `issues: write` only.
+on:
+  workflow_call:
+    inputs:
+      file:
+        description: >
+          Path of the submission record, relative to the repository root.
+        type: string
+        required: false
+        default: CRAN-SUBMISSION
+      merge:
+        description: Merge the `post-release-<version>` pull request.
+        type: boolean
+        required: false
+        default: true
+      close-version-issue:
+        description: Close the open issue titled `v<version>`.
+        type: boolean
+        required: false
+        default: true
+      reminder:
+        description: >
+          Keep one open `cran-release` issue saying when the next submission
+          is allowed: the publication date plus `reminder-days`.
+        type: boolean
+        required: false
+        default: true
+      reminder-days:
+        description: Days from publication to the next allowed submission.
+        type: number
+        required: false
+        default: 42
+      assignees:
+        description: >
+          Comma-separated logins @mentioned when the pull request cannot be
+          merged. Empty, the default, means the repository's owner; `none`
+          mentions nobody.
+        type: string
+        required: false
+        default: ""
+
+name: cran-accepted
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  cran-accepted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: close out an accepted release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            DESCRIPTION
+            ${{ inputs.file }}
+          sparse-checkout-cone-mode: false
+
+      # Writes `accepted` (true or false), and with true `package`,
+      # `version` and `published`. CRAN_URL points the lookup at fixtures in
+      # tests/check-cran-accepted.sh.
+      - name: Is the submitted version on CRAN?
+        id: accepted
+        env:
+          FILE: ${{ inputs.file }}
+        run: |
+          set -euo pipefail
+          out=${GITHUB_OUTPUT:-/dev/null}
+          if [ ! -f "$FILE" ]; then
+            echo "${FILE} is absent: nothing was submitted."
+            echo "accepted=false" >> "$out"; exit 0
+          fi
+          version=$(sed -n 's/^Version:[[:space:]]*//p' "$FILE" | head -1 | tr -d '\r')
+          pkg=$(sed -n 's/^Package:[[:space:]]*//p' DESCRIPTION | head -1 | tr -d '\r')
+          if [ -z "$version" ] || [ -z "$pkg" ]; then
+            echo "::warning::Could not read the package or the submitted version."
+            echo "accepted=false" >> "$out"; exit 0
+          fi
+          cran="${CRAN_URL:-https://cran.r-project.org}/web/packages/${pkg}/DESCRIPTION"
+          # A package CRAN has not published yet is a 404; an outage is a
+          # failed fetch. Neither is an error: tomorrow's run asks again.
+          if ! desc=$(curl -fsSL --max-time 60 "$cran" 2>/dev/null); then
+            echo "${pkg} has no DESCRIPTION on CRAN yet."
+            echo "accepted=false" >> "$out"; exit 0
+          fi
+          on_cran=$(sed -n 's/^Version:[[:space:]]*//p' <<<"$desc" | head -1 | tr -d '\r')
+          published=$(sed -n 's/^Date\/Publication:[[:space:]]*//p' <<<"$desc" | head -1 | cut -c1-10)
+          if [ "$on_cran" != "$version" ]; then
+            echo "CRAN has ${pkg} ${on_cran:-?}; ${version} is not published yet."
+            echo "accepted=false" >> "$out"; exit 0
+          fi
+          echo "${pkg} ${version} was published on CRAN on ${published}."
+          {
+            echo "accepted=true"
+            echo "package=${pkg}"
+            echo "version=${version}"
+            echo "published=${published}"
+          } >> "$out"
+
+      - name: Close out the release
+        id: closeout
+        if: steps.accepted.outputs.accepted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          PKG: ${{ steps.accepted.outputs.package }}
+          VERSION: ${{ steps.accepted.outputs.version }}
+          PUBLISHED: ${{ steps.accepted.outputs.published }}
+          MERGE: ${{ inputs.merge }}
+          CLOSE_ISSUE: ${{ inputs.close-version-issue }}
+          REMINDER: ${{ inputs.reminder }}
+          DAYS: ${{ inputs.reminder-days }}
+          ASSIGNEES: ${{ inputs.assignees }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$ASSIGNEES" in
+            none) people="" ;;
+            "") people=$OWNER ;;
+            *) people=$(printf '%s' "$ASSIGNEES" | tr -d ' ') ;;
+          esac
+          mention=""
+          for who in ${people//,/ }; do mention="${mention}@${who} "; done
+          release_url="https://github.com/${REPO}/releases/tag/${VERSION}"
+
+          if [ "$MERGE" = true ]; then
+            branch="post-release-${VERSION}"
+            pr=$(gh pr list --repo "$REPO" --head "$branch" --state open --json number --jq '.[0].number // empty')
+            if [ -z "$pr" ]; then
+              echo "No open ${branch} pull request."
+            else
+              subject="Post-release: ${PKG} ${VERSION} [skip ci]"
+              merged=false
+              # The repository's settings decide which methods are allowed.
+              for how in --squash --merge --rebase; do
+                if err=$(gh pr merge "$pr" --repo "$REPO" "$how" --delete-branch --subject "$subject" 2>&1); then
+                  merged=true; break
+                fi
+              done
+              if [ "$merged" = true ]; then
+                echo "merged #${pr}"
+              else
+                # A ruleset that requires checks stops a [skip ci] pull
+                # request, and so does a conflict. Say so once, to a person.
+                marker="<!-- r-actions:cran-accepted:${VERSION} -->"
+                said=$(gh pr view "$pr" --repo "$REPO" --json comments \
+                  --jq "[.comments[].body | select(contains(\"${marker}\"))] | length")
+                if [ "$said" = 0 ]; then
+                  gh pr comment "$pr" --repo "$REPO" --body "${marker}
+          ${mention}CRAN published ${PKG} ${VERSION} on ${PUBLISHED}, so this can be merged, but the workflow could not merge it: ${err##*$'\n'} ${RUN}"
+                fi
+                echo "::warning::Could not merge #${pr}: ${err##*$'\n'}"
+              fi
+            fi
+          fi
+
+          if [ "$CLOSE_ISSUE" = true ]; then
+            for n in $(gh issue list --repo "$REPO" --state open --search "\"v${VERSION}\" in:title" \
+                         --json number,title --jq ".[] | select(.title == \"v${VERSION}\") | .number"); do
+              gh issue close "$n" --repo "$REPO" --comment "Released on CRAN on ${PUBLISHED}: ${release_url}"
+              echo "closed #${n}"
+            done
+          fi
+
+          if [ "$REMINDER" = true ]; then
+            next=$(python3 -c 'import sys, datetime as d; print(d.date.fromisoformat(sys.argv[1]) + d.timedelta(days=int(sys.argv[2])))' "$PUBLISHED" "$DAYS")
+            title="CRAN release reminder: open from ${next}"
+            gh label create cran-release --repo "$REPO" --color ededed --force >/dev/null
+            have=""
+            while IFS=$'\t' read -r n t; do
+              [ -n "$n" ] || continue
+              if [ "$t" = "$title" ]; then have=$n; continue; fi
+              gh issue close "$n" --repo "$REPO" --comment "${PKG} ${VERSION} was published on CRAN on ${PUBLISHED}. The next reminder opens from ${next}."
+              echo "closed reminder #${n}"
+            done < <(gh issue list --repo "$REPO" --label cran-release --state open --json number,title \
+                       --jq '.[] | "\(.number)\t\(.title)"')
+            if [ -n "$have" ]; then
+              echo "reminder #${have} is current"
+            else
+              body="$RUNNER_TEMP/reminder.md"
+              cat > "$body" <<EOF
+          Reminder for the next CRAN submission of \`${PKG}\`.
+
+          CRAN asks that updates are not submitted more often than roughly every
+          one to two months; this repository waits ${DAYS} days after a
+          publication.
+
+          | Field | Value |
+          | --- | --- |
+          | CRAN version | ${VERSION} |
+          | Last CRAN release | ${PUBLISHED} |
+          | Open from | ${next} |
+
+          \`Open from\` is the earliest date the cadence allows a new submission.
+          It is not a plan to submit, and it is unrelated to any deadline CRAN
+          may set. Opened by ${RUN}; the run after the next publication closes
+          it.
+          EOF
+              gh issue create --repo "$REPO" --label cran-release --title "$title" --body-file "$body"
+            fi
+          fi
