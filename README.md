@@ -1222,6 +1222,31 @@ Ubuntu, so these are Ubuntu's package names — the same ones a runner's
 library built against libstdc++ will link only if the package uses no symbol
 that depends on that ABI.
 
+#### `exclude-objects` — a vendored library too big to analyse
+
+rchk analyses the bitcode of the whole shared object, so a vendored library
+compiled into the package is analysed along with the package's own code. One
+big enough can exhaust the runner's memory: the analysis is killed with exit
+137, and the job fails as having analysed nothing (#145, mdbx's 40k-line
+libmdbx amalgamation under the R-hub image's LLVM 21). Name the objects to
+leave out, as shell patterns matched against their path under `src/` (`*`
+also matches `/`), and the shared object's bitcode is linked from the rest:
+
+```yaml
+jobs:
+  rchk:
+    uses: pedrobtz/r-actions/.github/workflows/rchk.yml@v1
+    with:
+      exclude-objects: |
+        vendor/*
+```
+
+What is lost is any path from the package's code through an excluded
+function and back into R, because rchk then sees the excluded function as an
+external with no body. Exclude only code that makes no R API call. Each
+pattern must match at least one object and at least one object must remain,
+or the job fails; the log lists every object it excluded.
+
 ### `platforms.yml` — a package's own checks, one job per OS
 
 A package's local workflows tend to add a macOS job and a Windows job each:

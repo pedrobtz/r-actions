@@ -116,6 +116,32 @@ on:
         type: string
         required: false
         default: ""
+      exclude-objects:
+        description: >
+          Object files under `src/` to leave out of the analysis, one shell
+          pattern a line, matched against the object's path relative to
+          `src/` (`*` also matches `/`). `#` starts a comment.
+
+          rchk analyses the bitcode of the whole shared object, so a large
+          vendored library is analysed with the package's own code. A
+          library that calls no R API has nothing for rchk to find, and one
+          big enough can exhaust the runner's memory: the analysis is then
+          killed (exit 137) and nothing is checked (pedrobtz/r-actions#145).
+          With this set, the shared object's bitcode is linked from the
+          remaining objects only.
+
+          What is lost: a path from the package's code through an excluded
+          function and back into R -- a callback the vendored code makes --
+          is not followed, because the excluded function is analysed as an
+          external with no body. Exclude only code that does not call R.
+          Each pattern must match at least one object, and at least one
+          object must remain, or the job fails.
+
+              exclude-objects: |
+                vendor/*
+        type: string
+        required: false
+        default: ""
       system-packages:
         description: >
           System libraries the package needs to build, as apt package names
@@ -550,9 +576,12 @@ jobs:
       # The tarball is named from DESCRIPTION rather than globbed, so another
       # .tar.gz in the repository cannot ride along into the container.
       - name: Run rchk in Docker
+        env:
+          EXCLUDE_OBJECTS: ${{ inputs.exclude-objects }}
         run: |
           set -o pipefail
-          tarball="$(sed -n 's/^Package:[[:space:]]*//p' DESCRIPTION)_$(sed -n 's/^Version:[[:space:]]*//p' DESCRIPTION).tar.gz"
+          package=$(sed -n 's/^Package:[[:space:]]*//p' DESCRIPTION)
+          tarball="${package}_$(sed -n 's/^Version:[[:space:]]*//p' DESCRIPTION).tar.gz"
           mkdir -p rchk-packages
           mv "$tarball" rchk-packages/
           # r-check installs the package's dependencies, builds it with the
@@ -561,6 +590,55 @@ jobs:
           cmd='r-check /check'
           if [ -f rchk-packages/github/install.R ]; then
             cmd='R -f /check/github/install.R && r-check /check'
+          fi
+
+          # exclude-objects: the image's rchk.sh extracts the bitcode of the
+          # whole shared object with `$WLLVM/extract-bc $SOF`. In this
+          # throwaway container that one line is replaced by relink.sh, which
+          # links $SOF.bc from the objects no pattern matches. r-check unpacks
+          # the tarball in /check, so the objects are under /check/<pkg>/src.
+          patterns=$(printf '%s\n' "$EXCLUDE_OBJECTS" | sed 's/#.*//; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' || true)
+          if [ -n "$patterns" ]; then
+            printf '%s\n' "$patterns" > rchk-packages/exclude-objects.txt
+            cat > rchk-packages/relink.sh <<'EOF_RELINK'
+          #!/usr/bin/env bash
+          # $1: the shared object whose bitcode rchk will analyse.
+          set -euo pipefail
+          sof=$1
+          src=/check/$RCHK_PACKAGE/src
+          mapfile -t patterns < /check/exclude-objects.txt
+          declare -A used=()
+          kept=() dropped=0
+          while IFS= read -r obj; do
+            rel=${obj#"$src"/}
+            hit=
+            for p in "${patterns[@]}"; do
+              # shellcheck disable=SC2053
+              if [[ $rel == $p ]]; then hit=1; used[$p]=1; fi
+            done
+            if [ -n "$hit" ]; then
+              echo "rchk: excluded src/$rel"; dropped=$((dropped + 1))
+            else
+              "$WLLVM/extract-bc" -o "$obj.bc" "$obj" >/dev/null
+              kept+=("$obj.bc")
+            fi
+          done < <(find "$src" -name '*.o' -type f | sort)
+          for p in "${patterns[@]}"; do
+            if [ -z "${used[$p]:-}" ]; then
+              echo "::error::exclude-objects: '$p' matches no object under src/"; exit 1
+            fi
+          done
+          if [ "${#kept[@]}" -eq 0 ]; then
+            echo "::error::exclude-objects leaves no object to analyse"; exit 1
+          fi
+          "$LLVM/bin/llvm-link" -o "$sof.bc" "${kept[@]}"
+          echo "rchk: analysing ${#kept[@]} object(s), ${dropped} excluded"
+          EOF_RELINK
+            setup='f=/opt/R/devel-rchk/bin/rchk.sh
+              grep -q "\$WLLVM/extract-bc \$SOF" "$f" || { echo "::error::exclude-objects: the image'"'"'s rchk.sh no longer extracts bitcode with \$WLLVM/extract-bc \$SOF; relink.sh needs updating"; exit 1; }
+              sed -i "s|\$WLLVM/extract-bc \$SOF|bash /check/relink.sh \"\$SOF\"|" "$f"'
+            cmd="export RCHK_PACKAGE=${package}; ${setup}
+              ${cmd}"
           fi
           status=0
           docker run --rm -v "$(pwd)/rchk-packages":/check \
