@@ -114,33 +114,65 @@ jobs:
           echo "${pkg} ${version} was submitted from ${sha:0:8}${date:+ on ${date}}."
 
       - name: Tag the submitted commit
+        id: tag
         if: steps.record.outputs.skip != 'true'
         env:
           PKG: ${{ steps.record.outputs.pkg }}
           VERSION: ${{ steps.record.outputs.version }}
           SHA: ${{ steps.record.outputs.sha }}
+          CALLER: ${{ github.workflow }}
+          BASE: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           current="$(git rev-list -n1 "refs/tags/${VERSION}" 2>/dev/null || true)"
           if [ "$current" = "$SHA" ]; then
             echo "${VERSION} already points at ${SHA:0:8}."
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f -a "$VERSION" "$SHA" -m "${PKG} ${VERSION}"
-          if [ -n "$current" ]; then
-            # A resubmission of the same version: move the tag to it.
-            git push --force origin "refs/tags/${VERSION}"
-            echo "::notice::Moved ${VERSION} from ${current:0:8} to ${SHA:0:8} (resubmission)."
-          else
-            git push origin "refs/tags/${VERSION}"
-            echo "Tagged ${SHA:0:8} as ${VERSION}."
+          force=()
+          [ -n "$current" ] && force=(--force)   # a resubmission moves the tag
+          if out="$(git push ${force[@]+"${force[@]}"} origin "refs/tags/${VERSION}" 2>&1)"; then
+            printf '%s\n' "$out"
+            if [ -n "$current" ]; then
+              echo "::notice::Moved ${VERSION} from ${current:0:8} to ${SHA:0:8} (resubmission)."
+            else
+              echo "Tagged ${SHA:0:8} as ${VERSION}."
+            fi
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          printf '%s\n' "$out"
+
+          # GitHub refuses the workflow token any ref whose commit has
+          # different workflow files from the default branch, and no
+          # `permissions:` key grants `workflows` to it. That is every
+          # submission followed by a commit that changes .github/workflows
+          # before CRAN-SUBMISSION is committed (found by imf.data 0.3.0;
+          # measured: `git push` is refused and the Git refs API answers 403
+          # alike). Hand the tag to the maintainer, whose credentials can
+          # push it, and still open the bump: the last step fails the job.
+          case "$out" in
+            *"without \`workflows\` permission"*) ;;
+            *) exit 1 ;;
+          esac
+          {
+            echo "tagged=false"
+            echo "fix<<EOF_FIX"
+            echo "git fetch origin ${SHA}"
+            echo "git tag -f -a ${VERSION} ${SHA} -m \"${PKG} ${VERSION}\""
+            echo "git push ${force[*]:+--force }origin refs/tags/${VERSION}"
+            echo "gh workflow run \"${CALLER}\" --repo ${REPO} --ref ${BASE}   # creates the release"
+            echo "EOF_FIX"
+          } >> "$GITHUB_OUTPUT"
+          echo "::warning::GitHub refused the workflow token the ${VERSION} tag: the workflow files at ${SHA:0:8} differ from the default branch. The release is left for a rerun; the last step says how."
 
       - name: Create or refresh the release
-        if: steps.record.outputs.skip != 'true'
+        if: steps.record.outputs.skip != 'true' && steps.tag.outputs.tagged == 'true'
         env:
           PKG: ${{ steps.record.outputs.pkg }}
           VERSION: ${{ steps.record.outputs.version }}
@@ -235,3 +267,20 @@ jobs:
 
           Merge it once CRAN has accepted ${VERSION}. A resubmission before then moves the \`${VERSION}\` tag and rebuilds this branch."
           fi
+
+      - name: Report a tag left to the maintainer
+        if: steps.tag.outputs.tagged == 'false'
+        env:
+          VERSION: ${{ steps.record.outputs.version }}
+          FIX: ${{ steps.tag.outputs.fix }}
+        run: |
+          echo "::error::${VERSION} is not tagged and has no release: GitHub refused the workflow token (see the tag step). Push the tag with your own credentials, then rerun this workflow:"
+          printf '%s\n' "$FIX"
+          {
+            echo "### ${VERSION} needs its tag pushed by hand"
+            echo
+            echo '```sh'
+            printf '%s\n' "$FIX"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
