@@ -2114,8 +2114,10 @@ and pull request templates) and nothing else. A package that keeps its agent
 instructions at the root, where an `@` import in `CLAUDE.md` has to resolve,
 therefore publishes them as `CLAUDE.html`, linked from the sitemap and found
 by the site search. The workflow deletes the files from its throwaway checkout
-before the build, then deletes any page an earlier deploy published for them
-from the pages branch, because the deploy itself runs with `clean: false`.
+before the build. It then deletes from the pages branch any page an earlier
+deploy published for them, because the deploy itself runs with `clean: false`.
+That means both the `.html` page and the `.md` copy pkgdown 2.1 and later
+writes beside it for `llms.txt`, which is the agent file's text verbatim.
 
 It deploys with `force: false` and `clean: false`, so the coverage badge
 `coverage.yml` commits to `gh-pages` between deploys survives. It deploys only
