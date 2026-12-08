@@ -7,7 +7,8 @@
 #
 # cran-accepted closes out a release once CRAN publishes the version in
 # CRAN-SUBMISSION: it merges cran-release.yml's post-release pull request,
-# closes the v<version> issue and dates the next submission reminder. It
+# closes the v<version> issue, opens the next version's issue in a milestone
+# due on the earliest next submission, and dates the reminder. It
 # writes contents, so pin it by commit SHA, as cran-release.yml is.
 on:
   schedule:
