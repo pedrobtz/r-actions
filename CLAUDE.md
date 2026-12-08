@@ -47,6 +47,12 @@ shared budget); v1 stays as it is until v2 is released.
   other; a workflow that needs `issues: write` or more is a separate,
   opt-in workflow (as `report.yml` is for `fuzz.yml`), because a reusable
   workflow cannot be granted more than its caller holds.
+- **Third-party actions are pinned by commit SHA**, with the version in a
+  trailing comment (`@<sha> # v7.0.1`), and checkouts set
+  `persist-credentials: false` unless the job pushes or fetches with git.
+  The `zizmor` job in `self-test.yml` fails a pull request that breaks
+  either rule. A finding kept on purpose gets `# zizmor: ignore[<audit>]`
+  and its reason on the line above. Run `uvx zizmor .` locally.
 - **The docs-only gate is one job, copied identically.** Fifteen workflows
   carry the same `changes` job; `changes.yml` is the same gate for a
   package's own workflows. Change all copies together; the linter checks

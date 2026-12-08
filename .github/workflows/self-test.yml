@@ -29,7 +29,9 @@ jobs:
     name: workflow invariants
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # A virtualenv rather than `pip install`, because the runner's system
       # Python is externally managed and refuses to install into itself.
@@ -39,6 +41,32 @@ jobs:
           /tmp/lint/bin/pip install --quiet pyyaml
           /tmp/lint/bin/python tests/lint-workflows.py
 
+  zizmor:
+    name: supply-chain audit (zizmor)
+    # Every package runs these workflows at @v1, so an action that a tag
+    # move or a compromised maintainer turns hostile here runs in all of
+    # them, with their tokens (the tj-actions/changed-files attack, March
+    # 2025, rewrote tags exactly so). zizmor fails this job on a `uses:` not
+    # pinned to a commit, a checkout that leaves its token in .git/config
+    # for later steps, and `${{ }}` pasted into a script. Its online audits
+    # also check that each pinned commit belongs to the repository it is
+    # pinned in (impostor commits) and has no published advisory. A
+    # finding kept on purpose carries `# zizmor: ignore[...]` and the reason
+    # on the line above it.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit the workflows and examples
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          # Plain output and a failing exit code, not a SARIF upload to code
+          # scanning, which reports but never fails the pull request.
+          advanced-security: false
+
   gate:
     name: changes gate decides labels, profile and files
     # A wrong answer from the gate fails nothing: it either skips a check
@@ -46,7 +74,9 @@ jobs:
     # notices either.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the gate through its cases
         run: |
           python3 -m venv /tmp/gate
@@ -60,7 +90,9 @@ jobs:
     # as decimal's did; every other caller just carries a NOTE.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the asan job's install, verify and run steps
         run: |
           python3 -m venv /tmp/asan-lib
@@ -74,7 +106,9 @@ jobs:
     # not happen to reach again. Neither fails anything visibly.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the describe step and report.yml through their cases
         run: |
           python3 -m venv /tmp/report
@@ -102,8 +136,10 @@ jobs:
     # package with a Windows R 4.1 leg went red whatever its code (#140).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: r-lib/actions/setup-r@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: release
       - name: Run the toolchain step with an Rscript that rejects quotes
@@ -118,7 +154,9 @@ jobs:
     # main's, shows a red package as green on the board. Nothing else fails.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run ci-label.yml's step through its cases
         run: |
           python3 -m venv /tmp/ci-label
@@ -132,8 +170,10 @@ jobs:
     # fails anything visibly.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: r-lib/actions/setup-r@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: release
       - name: Run cran-checks.yml's steps through their cases
@@ -148,7 +188,9 @@ jobs:
     # or files a second reminder every morning.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run cran-accepted.yml's steps through their cases
         run: |
           python3 -m venv /tmp/cran-accepted
@@ -162,7 +204,9 @@ jobs:
     # goes green. Neither looks like a broken check.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the PR step through its cases
         run: |
           python3 -m venv /tmp/vendor
@@ -176,7 +220,9 @@ jobs:
     # file beside them still reports its double free.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the step on the fixture
         run: |
           python3 -m venv /tmp/analyzer
@@ -190,7 +236,9 @@ jobs:
     # -- which is how it shipped aborting every process it was preloaded into.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build it from the workflow and run programs under it
         run: bash tests/check-alloc-interposer.sh
 
@@ -200,7 +248,9 @@ jobs:
     # file then says a package is covered where it is not.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the check through its cases
         run: |
           python3 -m venv /tmp/assurance
@@ -213,7 +263,9 @@ jobs:
     # Markdown file, and nothing said so: the check must catch that.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the step through its cases
         run: |
           python3 -m venv /tmp/gating-test
@@ -227,7 +279,9 @@ jobs:
     # answer notices. This also proves Mull installs and runs on the image.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install clang and llvm
         run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm
       - name: Run both reports on the fixture
@@ -246,7 +300,9 @@ jobs:
     # catches both.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install clang
         run: sudo apt-get update -q && sudo apt-get install -y -q clang
       - name: Fuzz a two-bug target in keep-going mode and triage it
@@ -264,8 +320,10 @@ jobs:
     # catch both.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: r-lib/actions/setup-r@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: release
       - name: Run the rchk steps on the fixtures in the image
@@ -280,7 +338,9 @@ jobs:
     # ignore-crash-pattern, or keeps the job red for the interpreter's bugs.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the sweep step on a scripted workload
         run: |
           python3 -m venv /tmp/sweep
@@ -295,8 +355,9 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Check the major tag is not stale
@@ -306,7 +367,7 @@ jobs:
   # caller supplies, so it can run here: on Linux only, with R skipped, against
   # a fixture that checks the OS argument and the resolved profile arrive.
   platforms:
-    uses: ./.github/workflows/platforms.yml
+    uses: ./.github/workflows/platforms.yml  # zizmor: ignore[self-repository]
     with:
       script: tests/fixtures/platforms/platform.sh
       os: '["ubuntu-latest"]'

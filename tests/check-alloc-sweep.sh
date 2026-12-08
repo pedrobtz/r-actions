@@ -12,8 +12,9 @@ import sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
 step = next(s for s in wf["jobs"]["alloc-failure"]["steps"] if s.get("id") == "sweep")
 run = step["run"]
-for k in ("floor", "total"):
-    run = run.replace("${{ steps.range.outputs.%s }}" % k, "0")
+# The step reads every input from env:, so a `${{ }}` left in its script
+# would be a template injection (zizmor fails self-test on one).
+assert "${{" not in run, "sweep script interpolates ${{ }}; pass it through env:"
 open(sys.argv[2], "w").write(run)
 PY
 
@@ -30,7 +31,7 @@ sweep() {   # sweep IGNORE: prints the sweep's exit status
   ( cd "$work" && rm -f crashes.txt foreign.txt silent.txt out.* && \
     env GITHUB_WORKSPACE="$work" GITHUB_OUTPUT="$work/out" GITHUB_STEP_SUMMARY="$work/summary" \
       RUN_COMMAND="sh $work/workload.sh" EXPECT="" TARGET="" IGNORE="$1" MIN_HITS=0 \
-      START=1 END=3 bash "$work/sweep.sh" > "$work/log" 2>&1; echo $? )
+      START=1 END=3 FLOOR=0 TOTAL=0 bash "$work/sweep.sh" > "$work/log" 2>&1; echo $? )
 }
 failed=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; cat "$work/log"; failed=1; fi; }

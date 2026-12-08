@@ -43,8 +43,9 @@ jobs:
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: ${{ inputs.consumers-file }}
           sparse-checkout-cone-mode: false
 
@@ -89,17 +90,19 @@ jobs:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       CONSUMER: ${{ matrix.repo }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           path: package
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: ${{ matrix.repo }}
           ref: ${{ matrix.ref }}
           path: consumer
 
-      - uses: r-lib/actions/setup-r@v2
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: ${{ inputs.r-version }}
           use-public-rspm: true
@@ -107,7 +110,7 @@ jobs:
       # Installs the consumer's dependencies -- including, through its
       # Remotes, a released or default-branch copy of the package under
       # test, which the next step replaces.
-      - uses: r-lib/actions/setup-r-dependencies@v2
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           working-directory: consumer
           extra-packages: any::testthat
@@ -130,8 +133,9 @@ jobs:
       # would teach people to ignore this job.
       - name: Check out the base branch
         if: steps.test.outcome == 'failure' && github.event_name == 'pull_request'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ github.base_ref }}
           path: package-base
 

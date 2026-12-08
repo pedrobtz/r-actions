@@ -327,7 +327,9 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     container:
-      image: ${{ inputs.image }}
+      # The caller names the image, and may pin it by digest (zizmor
+      # unpinned-images cannot see through an input).
+      image: ${{ inputs.image }}  # zizmor: ignore[unpinned-images]
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
@@ -335,7 +337,9 @@ jobs:
       RTC: ${{ inputs.r }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # A green run proves nothing unless the trap is armed: a front end
       # built without -DTHREADCHECK, or an R without OpenMP, runs every

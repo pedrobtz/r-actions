@@ -34,6 +34,24 @@ another's artifacts, so each is there for a person to read, and when the
 storage is full anyway the check's own result stands, with the upload's
 error as an annotation. `tests/lint-workflows.py` enforces all three rules.
 
+### Supply chain
+
+A caller at `@v1` runs every third-party action these workflows use, with its
+own token. So each one is pinned to a full commit SHA with its version in a
+comment, never to a tag that can be moved. Dependabot updates the pins weekly,
+once a release is a week old. Checkouts do not leave the job token in
+`.git/config`. The exceptions are the jobs that push or fetch with git
+(`coverage.yml`'s badge, `cran-release.yml`, `pkgdown.yml`, `vendor.yml`).
+Caller inputs reach scripts through `env:`, never through `${{ }}` pasted
+into the script.
+
+The `zizmor` job in [`self-test.yml`](.github/workflows/self-test.yml) holds
+all of this on every pull request. It also checks that each pinned commit
+really belongs to the repository it names, and that no pinned version has a
+published advisory. The r-hub container images are the deliberate
+exception: they stay at `:latest` because they track CRAN's r-devel
+flavours.
+
 ## Workflows
 
 ### `r-cmd-check.yml` — R CMD check, runners and CRAN-like containers

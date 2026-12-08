@@ -573,7 +573,9 @@ jobs:
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # libomp-dev is not optional for an OpenMP package. R's Makeconf
       # puts -fopenmp in SHLIB_OPENMP_CFLAGS whatever the compiler, and
@@ -589,7 +591,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang libomp-dev
 
-      - uses: r-lib/actions/setup-r@v2
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: ${{ inputs.r-version }}
           http-user-agent: release
@@ -603,7 +605,7 @@ jobs:
           set -eu
           bash -c "$PRE_INSTALL"
 
-      - uses: r-lib/actions/setup-r-dependencies@v2
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           extra-packages: any::rcmdcheck
           needs: check
@@ -850,6 +852,8 @@ jobs:
       # times is one line with a count -- the shape of CRAN's own reports.
       - name: Fail on UBSan reports
         if: always()
+        env:
+          COMPILER: ${{ matrix.compiler }}
         run: |
           # Not -e: grep finding nothing is an answer here, not an error.
           set +e -u
@@ -862,7 +866,7 @@ jobs:
           sites=$(grep -h 'runtime error:' "${reports[@]}" \
                     | sed -E 's/0x[0-9a-f]+/0x…/g' | sort | uniq -c | sort -rn)
           nsites=$(printf '%s\n' "$sites" | grep -c .)
-          echo "### UBSan (${{ matrix.compiler }}): ${nsites} distinct site(s) in ${#reports[@]} process(es)" \
+          echo "### UBSan (${COMPILER}): ${nsites} distinct site(s) in ${#reports[@]} process(es)" \
             | tee -a "$GITHUB_STEP_SUMMARY"
           { echo '```'; printf '%s\n' "$sites"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' "$sites"
@@ -872,13 +876,13 @@ jobs:
             echo "::endgroup::"
           done
           if [ "$nsites" -eq 0 ]; then
-            echo "::error::UBSan wrote ${#reports[@]} report file(s) with no 'runtime error:' line; see the ubsan-${{ matrix.compiler }} artifact"
+            echo "::error::UBSan wrote ${#reports[@]} report file(s) with no 'runtime error:' line; see the ubsan-${COMPILER} artifact"
           else
-            echo "::error::UBSan reported ${nsites} distinct site(s); see the step summary and the ubsan-${{ matrix.compiler }} artifact"
+            echo "::error::UBSan reported ${nsites} distinct site(s); see the step summary and the ubsan-${COMPILER} artifact"
           fi
           exit 1
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: always()
@@ -921,7 +925,9 @@ jobs:
     name: asan (${{ matrix.container }})
 
     container:
-      image: ghcr.io/r-hub/containers/${{ matrix.container }}:latest
+      # Floating on purpose (zizmor unpinned-images): these images track
+      # CRAN's r-devel flavours, and a digest pin would freeze r-devel.
+      image: ghcr.io/r-hub/containers/${{ matrix.container }}:latest  # zizmor: ignore[unpinned-images]
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
@@ -936,7 +942,9 @@ jobs:
       ASAN_LIB: /tmp/r-actions-asan-lib
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run the caller's pre-install command
         if: inputs.pre-install != ''
@@ -984,13 +992,14 @@ jobs:
         if: inputs.extra-ubsan-checks != ''
         env:
           EXTRA_CHECKS: ${{ inputs.extra-ubsan-checks }}
+          CONTAINER: ${{ matrix.container }}
         run: |
           set -eu
           cc="$(R CMD config CC || true)"
           case "$cc" in
             *clang*) ;;
             *)
-              echo "::notice::extra-ubsan-checks skipped on ${{ matrix.container }}:" \
+              echo "::notice::extra-ubsan-checks skipped on ${CONTAINER}:" \
                    "its compiler is '${cc}', and these checks are clang-only"
               exit 0
               ;;
@@ -1044,12 +1053,13 @@ jobs:
         if: inputs.gcc-ubsan-flags != ''
         env:
           GCC_FLAGS: ${{ inputs.gcc-ubsan-flags }}
+          CONTAINER: ${{ matrix.container }}
         run: |
           set -eu
           cc="$(R CMD config CC || true)"
           case "$cc" in
             *clang*)
-              echo "::notice::gcc-ubsan-flags skipped on ${{ matrix.container }}:" \
+              echo "::notice::gcc-ubsan-flags skipped on ${CONTAINER}:" \
                    "its compiler is '${cc}', and these are GCC spellings"
               exit 0
               ;;
@@ -1226,7 +1236,7 @@ jobs:
           fi
           exit "$status"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: always()
