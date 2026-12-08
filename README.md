@@ -2054,6 +2054,27 @@ it writes with; pin it by commit SHA, as `cran-release.yml` is:
 | `reminder-days` | `42` | days from publication to the next submission: the reminder's date and the milestone's due date |
 | `assignees` | the repository's owner | who is @mentioned when the merge is refused; `none` for nobody |
 
+### `ci-label.yml` — main's CI as a label on the version issues
+
+A project board card is an issue, and GitHub Projects has no field for a
+repository's CI. This keeps one of two labels on the package's open version
+issues (labelled `stage`, titled `v<version>`): `main:failing` when the
+latest conclusive run on the default branch of any workflow in `workflows`
+failed (the label's description names them), `main:passing` when none did.
+Cancelled and skipped runs are passed over, pull request runs never count,
+and nothing changes while no listed workflow has a conclusive run. Every
+write looks first. It needs only the repository's own token, so a board can
+show every package's CI without a personal token or a private repository
+polling them. Call it on `workflow_run` of the same workflows
+([`examples/ci-label.yml`](examples/ci-label.yml)).
+
+| Input | Default | |
+| --- | --- | --- |
+| `workflows` | `R-CMD-check` | workflow file names whose latest run on the branch sets the label |
+| `branch` | the default branch | the branch to read |
+| `passing-label` | `main:passing` | |
+| `failing-label` | `main:failing` | |
+
 ### `pkgdown.yml` — the site, without the agent instructions
 
 Builds the pkgdown site and deploys it to `gh-pages`, as r-lib's
