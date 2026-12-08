@@ -855,6 +855,7 @@ jobs:
       # `R CMD config` reports Makeconf alone, so the user Makevars R will
       # read on top of it is printed too.
       - name: Record the toolchain
+        id: toolchain
         shell: bash
         run: |
           set -eu
@@ -862,7 +863,17 @@ jobs:
             printf '%s = %s\n' "$v" "$(R CMD config $v)"
           done
           $(R CMD config CC) --version | head -1
-          Rscript -e 'for (f in tools::makevars_user()) { cat("--- user Makevars:", f, "---\n"); writeLines(readLines(f)) }'
+          # A file, not `Rscript -e`: on Windows before R 4.2, Rscript cuts
+          # an -e argument holding double quotes short, and the step failed
+          # with "unexpected end of input" (#140).
+          script="${RUNNER_TEMP:-/tmp}/print-makevars.R"
+          cat > "$script" <<'EOF'
+          for (f in tools::makevars_user()) {
+            cat("--- user Makevars:", f, "---\n")
+            writeLines(readLines(f))
+          }
+          EOF
+          Rscript "$script"
 
       # error-on drops to "error" only when the caller listed warnings it
       # accepts; the gate step below then re-imposes the same strictness
