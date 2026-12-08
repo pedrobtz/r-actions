@@ -36,8 +36,12 @@ failed=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; failed=1; }
 
+cases=0
 run_case() {   # $1: fixture name; leaves the case directory in $dir
-  dir="$work/$1"; mkdir -p "$dir"
+  # A fresh directory per case: a fixture run twice would otherwise find the
+  # first run's tarball, build and findings in the mounted directory.
+  cases=$((cases + 1))
+  dir="$work/$cases-$1"; mkdir -p "$dir"
   (cd "$dir" && R CMD build "$root/tests/fixtures/rchk/$1" >/dev/null && cp "$root/tests/fixtures/rchk/$1/DESCRIPTION" .)
   set +e
   (cd "$dir" && RCHK_IMAGE="$image" bash "$work/run.sh" > run.log 2>&1)
@@ -60,5 +64,38 @@ run_case brokenpkg
 [ "$status" -ne 0 ] && grep -q 'rchk analysed nothing' "$dir/run.log" \
   && ok "a package that does not build fails as analysed nothing" \
   || bad "brokenpkg: status $status, $(grep -m1 '::' "$dir/run.log" || echo 'no error line')"
+
+# exclude-objects. Without it both bugs are found, which shows the vendored one
+# is findable; with it only the package's own, so its absence is the exclusion
+# and not a clean analysis. A pattern that matches nothing must fail the job.
+keys() { cat "$dir/findings.keys" 2>/dev/null; }
+EXCLUDE_OBJECTS='' run_case vendoredpkg
+(cd "$dir" && bash "$work/parse.sh" >/dev/null 2>&1) || true
+if grep -qx $'UP\tmake_pair\tsrc/glue.c' "$dir/findings.keys" 2>/dev/null \
+   && grep -q $'^UP\tvend_pair\t' "$dir/findings.keys" 2>/dev/null; then
+  ok "without exclude-objects, the vendored object is analysed too"
+else
+  bad "vendoredpkg unexcluded: [$(keys)] $(tail -3 "$dir/run.log")"
+fi
+
+EXCLUDE_OBJECTS=$'# the vendored library\nvendor/*' run_case vendoredpkg
+(cd "$dir" && bash "$work/parse.sh" >/dev/null 2>&1) || true
+if [ "$status" -eq 0 ] && grep -q '^rchk: excluded src/vendor/lib.o' "$dir/run.log" \
+   && grep -qx $'UP\tmake_pair\tsrc/glue.c' "$dir/findings.keys" 2>/dev/null \
+   && ! grep -q 'vend_pair' "$dir/findings.keys" 2>/dev/null; then
+  ok "exclude-objects leaves the vendored object out and still analyses the rest"
+else
+  bad "vendoredpkg excluded: status $status, [$(keys)] $(tail -3 "$dir/run.log")"
+fi
+
+EXCLUDE_OBJECTS='nowhere/*' run_case vendoredpkg
+[ "$status" -ne 0 ] && grep -q "exclude-objects: 'nowhere/\*' matches no object" "$dir/run.log" \
+  && ok "an exclude-objects pattern that matches nothing fails the job" \
+  || bad "unmatched pattern: status $status, $(grep -m1 '::' "$dir/run.log" || echo 'no error line')"
+
+EXCLUDE_OBJECTS='*' run_case vendoredpkg
+[ "$status" -ne 0 ] && grep -q 'exclude-objects leaves no object to analyse' "$dir/run.log" \
+  && ok "excluding every object fails the job" \
+  || bad "exclude everything: status $status, $(grep -m1 '::' "$dir/run.log" || echo 'no error line')"
 
 exit $failed

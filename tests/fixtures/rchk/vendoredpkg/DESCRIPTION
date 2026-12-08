@@ -1,0 +1,6 @@
+Package: vendoredpkg
+Version: 0.0.1
+Title: Has a PROTECT Bug in Its Own Code and One in Vendored Code
+Description: Each source file allocates while an allocation is unprotected.
+License: MIT
+Authors@R: person("A", "B", role = c("aut", "cre"), email = "a@b.c")
