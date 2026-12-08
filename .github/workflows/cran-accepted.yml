@@ -8,7 +8,11 @@
 #   * merges the `post-release-<version>` pull request (`<version>.9000` and
 #     the development NEWS heading); where a ruleset or a conflict stops the
 #     merge, it comments on the pull request with an @mention instead, once;
-#   * closes the open issue titled `v<version>`, the version's tracking issue;
+#   * closes the open issue titled `v<version>`, the version's tracking issue,
+#     unless it still has open sub-issues;
+#   * keeps an issue for the next version (the lowest open `v<x>` labelled
+#     `stage` above it, or a new `v<patch bump>`) in a milestone of the same
+#     title, due on the earliest next submission;
 #   * replaces the `cran-release` reminder with one dated six weeks after the
 #     publication, the portfolio's floor between submissions.
 #
@@ -35,7 +39,20 @@ on:
         required: false
         default: true
       close-version-issue:
-        description: Close the open issue titled `v<version>`.
+        description: >
+          Close the open issue titled `v<version>`. An issue that still has
+          open sub-issues is left open, with a warning: where that work goes
+          is the maintainer's call.
+        type: boolean
+        required: false
+        default: true
+      next-version:
+        description: >
+          Keep an open issue for the next version, in a milestone of the same
+          title due on the earliest next submission: the publication date
+          plus `reminder-days`. The lowest open `v<x>` issue labelled `stage`
+          above the published version is used if there is one (a planned
+          `v0.2.0` is kept); otherwise `v<patch bump>` is opened.
         type: boolean
         required: false
         default: true
@@ -47,7 +64,9 @@ on:
         required: false
         default: true
       reminder-days:
-        description: Days from publication to the next allowed submission.
+        description: >
+          Days from publication to the next allowed submission: the
+          reminder's date and the next version's milestone due date.
         type: number
         required: false
         default: 42
@@ -133,6 +152,7 @@ jobs:
           PUBLISHED: ${{ steps.accepted.outputs.published }}
           MERGE: ${{ inputs.merge }}
           CLOSE_ISSUE: ${{ inputs.close-version-issue }}
+          NEXT_VERSION: ${{ inputs.next-version }}
           REMINDER: ${{ inputs.reminder }}
           DAYS: ${{ inputs.reminder-days }}
           ASSIGNEES: ${{ inputs.assignees }}
@@ -147,6 +167,9 @@ jobs:
           mention=""
           for who in ${people//,/ }; do mention="${mention}@${who} "; done
           release_url="https://github.com/${REPO}/releases/tag/${VERSION}"
+          # The earliest next submission: the reminder's date and the next
+          # version's milestone due date.
+          next=$(python3 -c 'import sys, datetime as d; print(d.date.fromisoformat(sys.argv[1]) + d.timedelta(days=int(sys.argv[2])))' "$PUBLISHED" "$DAYS")
 
           if [ "$MERGE" = true ]; then
             branch="post-release-${VERSION}"
@@ -182,13 +205,72 @@ jobs:
           if [ "$CLOSE_ISSUE" = true ]; then
             for n in $(gh issue list --repo "$REPO" --state open --search "\"v${VERSION}\" in:title" \
                          --json number,title --jq ".[] | select(.title == \"v${VERSION}\") | .number"); do
+              open_subs=$(gh api "repos/${REPO}/issues/${n}" \
+                --jq '(.sub_issues_summary.total // 0) - (.sub_issues_summary.completed // 0)')
+              if [ "${open_subs:-0}" -gt 0 ]; then
+                echo "::warning::v${VERSION} (#${n}) has ${open_subs} open sub-issue(s); left open."
+                continue
+              fi
               gh issue close "$n" --repo "$REPO" --comment "Released on CRAN on ${PUBLISHED}: ${release_url}"
               echo "closed #${n}"
             done
           fi
 
+          if [ "$NEXT_VERSION" = true ]; then
+            # The lowest open `v<x>` labelled stage above the published
+            # version, or a new `v<patch bump>`.
+            issue=""; ititle=""; imile=""
+            while IFS=$'\t' read -r n t m; do
+              [ -n "$n" ] || continue
+              v=${t#v}
+              [ "$v" != "$VERSION" ] || continue
+              [ "$(printf '%s\n%s\n' "$VERSION" "$v" | sort -V | tail -1)" = "$v" ] || continue
+              if [ -z "$issue" ] || [ "$(printf '%s\n%s\n' "${ititle#v}" "$v" | sort -V | head -1)" = "$v" ]; then
+                issue=$n; ititle=$t; imile=$m
+              fi
+            done < <(gh issue list --repo "$REPO" --label stage --state open --limit 200 \
+                       --json number,title,milestone \
+                       --jq '.[] | select(.title | test("^v[0-9]+(\\.[0-9]+)+$")) | "\(.number)\t\(.title)\t\(.milestone.title // "")"')
+            if [ -n "$issue" ]; then
+              echo "next version: #${issue} ${ititle}"
+            else
+              IFS=.- read -r a b c _ <<<"$VERSION"
+              ititle="v${a}.${b:-0}.$(( ${c:-0} + 1 ))"
+              gh label create stage --repo "$REPO" --color 0e8a16 --force >/dev/null
+              nbody="$RUNNER_TEMP/next-version.md"
+              cat > "$nbody" <<EOF
+          The next version of \`${PKG}\` after ${VERSION}, published on CRAN on
+          ${PUBLISHED}. Its milestone is due on ${next}, the earliest date for
+          the next CRAN submission (${DAYS} days after the last).
+
+          Opened by ${RUN}.
+          EOF
+              url=$(gh issue create --repo "$REPO" --label stage --title "$ititle" --body-file "$nbody")
+              issue=${url##*/}; imile=""
+              echo "opened #${issue} ${ititle}"
+            fi
+
+            due="${next}T12:00:00Z"
+            mnum=""; mdue=""
+            IFS=$'\t' read -r mnum mdue < <(gh api "repos/${REPO}/milestones?state=all&per_page=100" \
+              --jq ".[] | select(.title == \"${ititle}\") | \"\(.number)\t\(.due_on // \"\")\"") || true
+            if [ -z "$mnum" ]; then
+              gh api -X POST "repos/${REPO}/milestones" -f title="$ititle" -f due_on="$due" \
+                -f description="Earliest CRAN submission of ${PKG} after ${VERSION} (published ${PUBLISHED}, plus ${DAYS} days)." >/dev/null
+              echo "milestone ${ititle} due ${next}"
+            elif [ "${mdue:0:10}" != "$next" ]; then
+              gh api -X PATCH "repos/${REPO}/milestones/${mnum}" -f due_on="$due" -f state=open >/dev/null
+              echo "milestone ${ititle} now due ${next}"
+            fi
+            if [ -z "$imile" ]; then
+              gh issue edit "$issue" --repo "$REPO" --milestone "$ititle" >/dev/null
+              echo "#${issue} in milestone ${ititle}"
+            elif [ "$imile" != "$ititle" ]; then
+              echo "::warning::#${issue} is in milestone ${imile}, not ${ititle}; left as it is."
+            fi
+          fi
+
           if [ "$REMINDER" = true ]; then
-            next=$(python3 -c 'import sys, datetime as d; print(d.date.fromisoformat(sys.argv[1]) + d.timedelta(days=int(sys.argv[2])))' "$PUBLISHED" "$DAYS")
             title="CRAN release reminder: open from ${next}"
             gh label create cran-release --repo "$REPO" --color ededed --force >/dev/null
             have=""

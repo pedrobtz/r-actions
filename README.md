@@ -2019,10 +2019,17 @@ acceptance on a schedule, from CRAN's own `DESCRIPTION` for the package
 1. merges the `post-release-<version>` pull request, with a `[skip ci]`
    subject. Where a ruleset or a conflict refuses the merge, it comments on
    the pull request once, @mentioning the owner, and leaves it;
-2. closes the open issue titled `v<version>`;
-3. keeps one `cran-release` issue, "CRAN release reminder: open from
-   <date>", dated `reminder-days` (42) after the publication, closing any
-   older one.
+2. closes the open issue titled `v<version>`, unless it still has open
+   sub-issues: then it warns and leaves it, since where that work goes is
+   the maintainer's call;
+3. keeps an issue for the next version in a milestone of the same title,
+   due `reminder-days` (42) after the publication, the earliest next
+   submission. It uses the lowest open `v<x>` issue labelled `stage` above
+   the published version, so a planned `v0.2.0` is kept, or opens
+   `v<patch bump>`. A milestone with another date is moved; an issue
+   already in another milestone is left there, with a warning;
+4. keeps one `cran-release` issue, "CRAN release reminder: open from
+   <date>", on the same date, closing any older one.
 
 Each step looks before it writes, so the daily runs after the close-out do
 nothing. Run it as a second job beside `cran-checks.yml`, with the permissions
@@ -2041,9 +2048,10 @@ it writes with; pin it by commit SHA, as `cran-release.yml` is:
 | --- | --- | --- |
 | `file` | `CRAN-SUBMISSION` | the submission record |
 | `merge` | `true` | merge the post-release pull request |
-| `close-version-issue` | `true` | close the `v<version>` issue |
+| `close-version-issue` | `true` | close the `v<version>` issue (not while it has open sub-issues) |
+| `next-version` | `true` | keep the next version's issue in a milestone due on the earliest next submission |
 | `reminder` | `true` | keep the dated `cran-release` reminder |
-| `reminder-days` | `42` | days from publication to the next submission |
+| `reminder-days` | `42` | days from publication to the next submission: the reminder's date and the milestone's due date |
 | `assignees` | the repository's owner | who is @mentioned when the merge is refused; `none` for nobody |
 
 ### `pkgdown.yml` — the site, without the agent instructions
