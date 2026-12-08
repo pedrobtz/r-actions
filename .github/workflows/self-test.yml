@@ -98,6 +98,19 @@ jobs:
           /tmp/toolchain/bin/pip install --quiet pyyaml
           PATH="/tmp/toolchain/bin:$PATH" bash tests/check-toolchain.sh
 
+  ci-label:
+    name: a board card shows main's CI, one label, written only on change
+    # A cancelled run counted as a pass, or a pull request's run read as
+    # main's, shows a red package as green on the board. Nothing else fails.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run ci-label.yml's step through its cases
+        run: |
+          python3 -m venv /tmp/ci-label
+          /tmp/ci-label/bin/pip install --quiet pyyaml
+          PATH="/tmp/ci-label/bin:$PATH" bash tests/check-ci-label.sh
+
   cran-checks:
     name: CRAN results become one issue, updated only when they change
     # A fingerprint that moves from day to day comments on the issue every

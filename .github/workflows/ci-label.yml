@@ -1,0 +1,153 @@
+# Labels a package's open version issues with the state of its default
+# branch, so a project board that holds those issues shows CI at a glance.
+#
+# A board card is an issue, and GitHub Projects has no field for a
+# repository's CI. A label is the one thing an issue carries that every board
+# view shows, filters and groups by, and the repository's own token can set
+# it: no personal token with the `project` scope, no private repository
+# spending Actions minutes to poll every package.
+#
+# The state is the latest conclusive run on the default branch of each
+# workflow named in `workflows`, from any event but pull_request:
+#
+#   * `main:failing` when any of them ended failure, timed_out or
+#     startup_failure; the label's description names them;
+#   * `main:passing` when none did and at least one succeeded;
+#   * nothing changes when none has a conclusive run yet.
+#
+# Cancelled and skipped runs are passed over, not counted: a cancelled run
+# is not a passed one, and the run before it still says how main stands.
+#
+# The issues are the open ones labelled `stage` and titled `v<version>`, the
+# version issues that are a package's card on the board. The other label is
+# removed, so an issue carries one of the two. Every write looks first, so a
+# run that changes nothing writes nothing.
+#
+# Call it when a listed workflow completes on the default branch:
+#
+#   on:
+#     workflow_run:
+#       workflows: [R-CMD-check.yaml]
+#       types: [completed]
+#       branches: [main]
+#     workflow_dispatch:
+#   jobs:
+#     ci-label:
+#       uses: pedrobtz/r-actions/.github/workflows/ci-label.yml@v1
+#       permissions:
+#         actions: read
+#         issues: write
+on:
+  workflow_call:
+    inputs:
+      workflows:
+        description: >
+          The workflows whose latest run on the default branch sets the
+          label: file names, with or without `.yml` or `.yaml`, separated by
+          spaces, commas or newlines.
+        type: string
+        required: false
+        default: R-CMD-check
+      branch:
+        description: The branch to read. Empty, the default, means the default branch.
+        type: string
+        required: false
+        default: ""
+      passing-label:
+        description: The label for a branch whose listed workflows passed.
+        type: string
+        required: false
+        default: "main:passing"
+      failing-label:
+        description: The label for a branch where any listed workflow failed.
+        type: string
+        required: false
+        default: "main:failing"
+
+name: ci-label
+
+permissions:
+  actions: read
+  issues: write
+
+jobs:
+  ci-label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    name: label the version issues with main's CI
+    steps:
+      # Writes `state` (passing, failing or unknown) and `failing` (the
+      # names of the failing workflows).
+      - name: Read and label
+        id: label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOWS: ${{ inputs.workflows }}
+          BRANCH: ${{ inputs.branch }}
+          PASSING: ${{ inputs.passing-label }}
+          FAILING: ${{ inputs.failing-label }}
+        run: |
+          set -euo pipefail
+          out=${GITHUB_OUTPUT:-/dev/null}
+          branch=${BRANCH:-$(gh api "repos/${REPO}" --jq .default_branch)}
+
+          # "<id> <file name without extension>", one workflow a line.
+          ids=$(gh api "repos/${REPO}/actions/workflows?per_page=100" \
+                  --jq '.workflows[] | "\(.id) \(.path | split("/") | last | sub("\\.ya?ml$"; ""))"')
+
+          failing=""; passed=0
+          for name in ${WORKFLOWS//,/ }; do
+            name=${name%.yml}; name=${name%.yaml}
+            id=$(awk -v n="$name" '$2 == n { print $1; exit }' <<<"$ids")
+            if [ -z "$id" ]; then
+              echo "::warning::No workflow file named ${name}.yml or ${name}.yaml; left out."
+              continue
+            fi
+            c=$(gh api "repos/${REPO}/actions/workflows/${id}/runs?branch=${branch}&status=completed&per_page=30" \
+                  --jq '[.workflow_runs[] | select(.event != "pull_request")
+                         | select(.conclusion | IN("success", "failure", "timed_out", "startup_failure"))][0].conclusion // ""')
+            case "$c" in
+              success) passed=$((passed + 1)); echo "${name}: success" ;;
+              "") echo "${name}: no conclusive run on ${branch}" ;;
+              *) failing="${failing:+${failing}, }${name}"; echo "${name}: ${c}" ;;
+            esac
+          done
+
+          if [ -n "$failing" ]; then
+            state=failing; want=$FAILING; drop=$PASSING
+            desc="Failing on ${branch}: ${failing}"
+          elif [ "$passed" -gt 0 ]; then
+            state=passing; want=$PASSING; drop=$FAILING
+            desc="Every listed workflow passed on ${branch}"
+          else
+            echo "state=unknown" >> "$out"
+            echo "No listed workflow has a conclusive run on ${branch}; nothing changed."
+            exit 0
+          fi
+          desc=${desc:0:100}
+          { echo "state=${state}"; echo "failing=${failing}"; } >> "$out"
+          echo "${branch} is ${state}"
+
+          # The label, with the description that names what failed.
+          enc=$(jq -rn --arg s "$want" '$s | @uri')
+          have=$(gh api "repos/${REPO}/labels/${enc}" --jq .description 2>/dev/null || echo "<none>")
+          if [ "$have" != "$desc" ]; then
+            if [ "$state" = failing ]; then color=d73a4a; else color=0e8a16; fi
+            gh label create "$want" --repo "$REPO" --color "$color" --description "$desc" --force >/dev/null
+            echo "label ${want}: ${desc}"
+          fi
+
+          while IFS=$'\t' read -r n labels; do
+            [ -n "$n" ] || continue
+            args=()
+            case ",${labels}," in *",${want},"*) ;; *) args+=(--add-label "$want") ;; esac
+            case ",${labels}," in *",${drop},"*) args+=(--remove-label "$drop") ;; esac
+            if [ "${#args[@]}" -gt 0 ]; then
+              gh issue edit "$n" --repo "$REPO" "${args[@]}" >/dev/null
+              echo "#${n}: ${want}"
+            fi
+          done < <(gh issue list --repo "$REPO" --label stage --state open --limit 200 \
+                     --json number,title,labels \
+                     --jq '.[] | select(.title | test("^v[0-9]+(\\.[0-9]+)+$"))
+                           | "\(.number)\t\([.labels[].name] | join(","))"')

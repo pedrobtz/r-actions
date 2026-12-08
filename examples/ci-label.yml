@@ -1,0 +1,28 @@
+# Labels the open version issues (`v<version>`, labelled `stage`) with the
+# state of main: `main:passing` or `main:failing`, whose description names
+# what failed. A project board that holds those issues shows CI at a glance,
+# with no token beyond this repository's own.
+#
+# `workflows:` under workflow_run takes each workflow's `name:`, not its
+# file; the `workflows` input takes file names. List the same workflows in
+# both. It runs on public minutes, after each listed workflow finishes on
+# main, so a scheduled full run that fails turns the card red.
+on:
+  workflow_run:
+    workflows: [R-CMD-check.yaml]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+name: ci-label
+
+permissions: read-all
+
+jobs:
+  ci-label:
+    uses: pedrobtz/r-actions/.github/workflows/ci-label.yml@v1
+    permissions:
+      actions: read
+      issues: write
+    with:
+      workflows: R-CMD-check
