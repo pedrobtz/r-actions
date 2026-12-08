@@ -122,12 +122,29 @@ jobs:
     # and its bump to that, with only a push error to show for it.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Run the tag and report steps against a local remote
         run: |
           python3 -m venv /tmp/cran-release
           /tmp/cran-release/bin/pip install --quiet pyyaml
           PATH="/tmp/cran-release/bin:$PATH" bash tests/check-cran-release.sh
+
+  pkgdown-cleanup:
+    name: pkgdown removes agent pages and their Markdown twins
+    # A page left behind publishes a package's CLAUDE.md on its site, and
+    # nothing fails when it does.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the remove-agent-pages step against a scripted pages branch
+        run: |
+          python3 -m venv /tmp/pkgdown
+          /tmp/pkgdown/bin/pip install --quiet pyyaml
+          PATH="/tmp/pkgdown/bin:$PATH" bash tests/check-pkgdown-cleanup.sh
 
   toolchain:
     name: the runners' toolchain record survives Windows R 4.1's Rscript
