@@ -1944,6 +1944,14 @@ Two settings on the caller's side:
   create and approve pull requests*. Without it the tag and release are made
   and the last step fails; pass `bump: false` to skip it instead.
 
+**A tag GitHub refuses is left to you.** GitHub does not let the workflow
+token create a ref on a commit whose `.github/workflows/` files differ from
+the default branch, and no `permissions:` key grants that. It happens when a
+workflow changes between the submission and the commit of `CRAN-SUBMISSION`
+(imf.data 0.3.0). The bump pull request still opens; the release does not,
+and the job fails with the commands to push the tag with your own
+credentials and rerun the workflow, which then makes the release.
+
 | input | default | |
 |---|---|---|
 | `file` | `CRAN-SUBMISSION` | path of the submission record |
