@@ -14,9 +14,10 @@ on:
       exclude:
         description: >
           Top-level Markdown files to keep off the site, one per line. Each
-          is deleted from the checkout before the build, and the page an
-          earlier deploy made of it (CLAUDE.md -> CLAUDE.html) is deleted
-          from the pages branch after a deploy.
+          is deleted from the checkout before the build, and the pages an
+          earlier deploy made of it (CLAUDE.md -> CLAUDE.html, and pkgdown's
+          Markdown copy CLAUDE.md) are deleted from the pages branch after a
+          deploy.
         type: string
         required: false
         default: |
@@ -170,9 +171,15 @@ jobs:
 
       # `clean: false` keeps every page an earlier deploy published, so a
       # CLAUDE.html from before the file was excluded would stay online.
-      # Deleted one file at a time, through the API, so nothing else on the
-      # branch is touched.
+      # pkgdown 2.1 and later also writes a Markdown twin of every page
+      # (CLAUDE.md beside CLAUDE.html) for llms.txt, and that twin is the
+      # agent file's text verbatim: found live on zujose, zutable, zucrypt,
+      # zuhttp and zujson on 2026-12-08, from deploys of 2026-11-03, after
+      # this step had removed only the .html. Both are deleted. Deleted one
+      # file at a time, through the API, so nothing else on the branch is
+      # touched.
       - name: Remove agent pages published earlier
+        id: remove-agent-pages
         if: steps.deploy.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -182,15 +189,17 @@ jobs:
           while IFS= read -r f; do
             f=${f//[[:space:]]/}
             [ -z "$f" ] && continue
-            page="$(basename "${f%.md}").html"
-            for attempt in 1 2 3; do
-              sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/$page?ref=$BRANCH" --jq .sha 2>/dev/null) || break
-              if gh api -X DELETE "repos/$GITHUB_REPOSITORY/contents/$page" \
-                  -f message="Remove $page: $f is kept off the site" \
-                  -f sha="$sha" -f branch="$BRANCH" >/dev/null; then
-                echo "Removed $page from $BRANCH"
-                break
-              fi
-              sleep $((attempt * 5))
+            base="$(basename "${f%.md}")"
+            for page in "$base.html" "$base.md"; do
+              for attempt in 1 2 3; do
+                sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/$page?ref=$BRANCH" --jq .sha 2>/dev/null) || break
+                if gh api -X DELETE "repos/$GITHUB_REPOSITORY/contents/$page" \
+                    -f message="Remove $page: $f is kept off the site" \
+                    -f sha="$sha" -f branch="$BRANCH" >/dev/null; then
+                  echo "Removed $page from $BRANCH"
+                  break
+                fi
+                sleep $((attempt * 5))
+              done
             done
           done <<< "$EXCLUDE"
