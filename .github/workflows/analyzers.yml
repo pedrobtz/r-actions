@@ -409,14 +409,18 @@ jobs:
     name: -fanalyzer (${{ inputs.container }})
 
     container:
-      image: ghcr.io/r-hub/containers/${{ inputs.container }}:latest
+      # Floating on purpose (zizmor unpinned-images): these images track
+      # CRAN's r-devel flavours, and a digest pin would freeze r-devel.
+      image: ghcr.io/r-hub/containers/${{ inputs.container }}:latest  # zizmor: ignore[unpinned-images]
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Nothing to analyse without C
         id: probe
@@ -704,7 +708,7 @@ jobs:
             echo "-fanalyzer reported nothing outside excluded paths."
           fi
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: always() && steps.probe.outputs.skip == 'false'

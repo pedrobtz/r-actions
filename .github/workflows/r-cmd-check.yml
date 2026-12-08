@@ -747,9 +747,11 @@ jobs:
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: r-lib/actions/setup-pandoc@v2
+      - uses: r-lib/actions/setup-pandoc@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
 
       # See the `rust` input. The Windows target is the part that is easy to
       # miss: rustup's default host there is MSVC, while R links with Rtools'
@@ -757,7 +759,11 @@ jobs:
       # failure is at link time and names neither cargo nor the target.
       - name: Install a Rust toolchain
         if: inputs.rust
-        uses: dtolnay/rust-toolchain@stable
+        # Pinned by commit, so the toolchain no longer comes from the ref
+        # name (@stable) and has to be named.
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Add the Windows GNU Rust target
         if: inputs.rust && runner.os == 'Windows'
@@ -781,7 +787,7 @@ jobs:
 
       - name: Cache cargo artefacts
         if: inputs.rust
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ${{ inputs.rust-workspace }}
           shared-key: ${{ matrix.config.os }}-${{ matrix.config.r }}
@@ -791,7 +797,7 @@ jobs:
       # rows that omit it, which is what the r-lib template does too. It
       # matters only for an R-devel row, where the default agent can resolve
       # to packages built for the wrong R.
-      - uses: r-lib/actions/setup-r@v2
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: ${{ matrix.config.r }}
           http-user-agent: ${{ matrix.config.http-user-agent }}
@@ -805,7 +811,7 @@ jobs:
           set -eu
           bash -c "$PRE_INSTALL"
 
-      - uses: r-lib/actions/setup-r-dependencies@v2
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           extra-packages: any::rcmdcheck
           needs: check
@@ -878,7 +884,7 @@ jobs:
       # error-on drops to "error" only when the caller listed warnings it
       # accepts; the gate step below then re-imposes the same strictness
       # against that list. With no list this is the action's own default.
-      - uses: r-lib/actions/check-r-package@v2
+      - uses: r-lib/actions/check-r-package@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           args: ${{ inputs.args }}
           build_args: ${{ inputs.build-args }}
@@ -959,14 +965,18 @@ jobs:
         container: ${{ fromJson(needs.changes.outputs.profile == 'quick' && inputs.quick-containers || inputs.containers) }}
 
     container:
-      image: ghcr.io/r-hub/containers/${{ matrix.container }}:latest
+      # Floating on purpose (zizmor unpinned-images): these images track
+      # CRAN's r-devel flavours, and a digest pin would freeze r-devel.
+      image: ghcr.io/r-hub/containers/${{ matrix.container }}:latest  # zizmor: ignore[unpinned-images]
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The r-hub images ship no cargo at all, so a package with a crate in
       # src/ cannot install here without this. rustup's own installer rather
@@ -1104,10 +1114,15 @@ jobs:
         shell: Rscript {0}
         env:
           _R_CHECK_FORCE_SUGGESTS_: "false"
+          # `args` is an R expression; it is parsed here rather than pasted
+          # into the script, so the caller's text never becomes YAML-level
+          # template code (zizmor template-injection).
+          RA_ARGS: ${{ inputs.args }}
         run: |
           if (Sys.getenv("_R_CHECK_CRAN_INCOMING_", "") == "") Sys.setenv("_R_CHECK_CRAN_INCOMING_" = "false")
+          ra_args <- eval(parse(text = Sys.getenv("RA_ARGS")))
           rcmdcheck::rcmdcheck(
-            args = ${{ inputs.args }},
+            args = ra_args,
             build_args = c("--no-manual"),
             error_on = ${{ inputs.allowed-warnings == '' && '"warning"' || '"error"' }},
             check_dir = "check"
@@ -1173,7 +1188,7 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: failure()
@@ -1214,14 +1229,18 @@ jobs:
     name: nosuggests
 
     container:
-      image: ghcr.io/r-hub/containers/nosuggests:latest
+      # Floating on purpose (zizmor unpinned-images): these images track
+      # CRAN's r-devel flavours, and a digest pin would freeze r-devel.
+      image: ghcr.io/r-hub/containers/nosuggests:latest  # zizmor: ignore[unpinned-images]
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The r-hub images ship no cargo at all, so a package with a crate in
       # src/ cannot install here without this. rustup's own installer rather
@@ -1323,10 +1342,15 @@ jobs:
         shell: Rscript {0}
         env:
           _R_CHECK_FORCE_SUGGESTS_: "false"
+          # `args` is an R expression; it is parsed here rather than pasted
+          # into the script, so the caller's text never becomes YAML-level
+          # template code (zizmor template-injection).
+          RA_ARGS: ${{ inputs.args }}
         run: |
           if (Sys.getenv("_R_CHECK_CRAN_INCOMING_", "") == "") Sys.setenv("_R_CHECK_CRAN_INCOMING_" = "false")
+          ra_args <- eval(parse(text = Sys.getenv("RA_ARGS")))
           rcmdcheck::rcmdcheck(
-            args = c(${{ inputs.args }}, "--ignore-vignettes"),
+            args = c(ra_args, "--ignore-vignettes"),
             build_args = c("--no-manual", "--no-build-vignettes"),
             error_on = ${{ inputs.allowed-warnings == '' && '"warning"' || '"error"' }},
             check_dir = "check"
@@ -1392,7 +1416,7 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: failure()
@@ -1425,14 +1449,18 @@ jobs:
     name: nold
 
     container:
-      image: ghcr.io/r-hub/containers/nold:latest
+      # Floating on purpose (zizmor unpinned-images): these images track
+      # CRAN's r-devel flavours, and a digest pin would freeze r-devel.
+      image: ghcr.io/r-hub/containers/nold:latest  # zizmor: ignore[unpinned-images]
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The r-hub images ship no cargo at all, so a package with a crate in
       # src/ cannot install here without this. rustup's own installer rather
@@ -1498,10 +1526,15 @@ jobs:
         shell: Rscript {0}
         env:
           _R_CHECK_FORCE_SUGGESTS_: "false"
+          # `args` is an R expression; it is parsed here rather than pasted
+          # into the script, so the caller's text never becomes YAML-level
+          # template code (zizmor template-injection).
+          RA_ARGS: ${{ inputs.args }}
         run: |
           if (Sys.getenv("_R_CHECK_CRAN_INCOMING_", "") == "") Sys.setenv("_R_CHECK_CRAN_INCOMING_" = "false")
+          ra_args <- eval(parse(text = Sys.getenv("RA_ARGS")))
           rcmdcheck::rcmdcheck(
-            args = ${{ inputs.args }},
+            args = ra_args,
             build_args = c("--no-manual"),
             error_on = ${{ inputs.allowed-warnings == '' && '"warning"' || '"error"' }},
             check_dir = "check"
@@ -1567,7 +1600,7 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: failure()

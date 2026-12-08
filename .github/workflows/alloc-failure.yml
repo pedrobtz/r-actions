@@ -438,13 +438,15 @@ jobs:
       R_KEEP_PKG_SOURCE: yes
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: r-lib/actions/setup-r@v2
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           r-version: release
 
-      - uses: r-lib/actions/setup-r-dependencies@v2
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         with:
           dependencies: '"all"'
 
@@ -657,6 +659,8 @@ jobs:
           MIN_HITS: ${{ inputs.min-target-hits }}
           START: ${{ steps.range.outputs.start }}
           END: ${{ steps.range.outputs.end }}
+          FLOOR: ${{ steps.range.outputs.floor }}
+          TOTAL: ${{ steps.range.outputs.total }}
         run: |
           set -eu
           : > crashes.txt
@@ -717,8 +721,8 @@ jobs:
             echo
             echo "| | |"
             echo "|:--|--:|"
-            echo "| allocations before the workload | ${{ steps.range.outputs.floor }} |"
-            echo "| allocations in the workload | ${{ steps.range.outputs.total }} |"
+            echo "| allocations before the workload | ${FLOOR} |"
+            echo "| allocations in the workload | ${TOTAL} |"
             echo "| failures injected | ${checked} |"
             echo "| **died on a signal** | ${crashes} |"
             [ -z "$IGNORE" ] || echo "| died on a signal outside the package (/${IGNORE}/) | ${foreign} |"
@@ -761,7 +765,7 @@ jobs:
           fi
           echo "all ${checked} injected allocation failures were handled."
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: always()

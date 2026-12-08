@@ -456,14 +456,16 @@ jobs:
     name: ${{ matrix.target.name }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Only for a leg the host cannot execute itself. linux/386 is x86 code
       # on an x86-64 CPU and linux/amd64 is the host, so registering QEMU for
       # either is setup time bought for nothing.
       - name: Set up QEMU
         if: ${{ !startsWith(matrix.target.platform, 'linux/amd64') && !startsWith(matrix.target.platform, 'linux/386') }}
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Check on ${{ matrix.target.name }}
         env:
@@ -557,7 +559,7 @@ jobs:
             "${IMAGE}" \
             sh -c "${SETUP} && sh /arch/run.sh"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
         if: failure()

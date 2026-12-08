@@ -1,0 +1,19 @@
+# Actions are pinned by commit SHA (see the zizmor job in self-test.yml), and
+# a SHA never moves by itself: without this, every pin would stay on the
+# release it was written against, security fixes included. Dependabot rewrites
+# the SHA and its `# vX.Y.Z` comment together, one grouped pull request a
+# week. The cooldown keeps a release out until it is a week old, which is
+# when a hijacked release has usually been found and pulled.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

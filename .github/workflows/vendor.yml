@@ -86,7 +86,9 @@ jobs:
     name: vendored sources match manifest
     steps:
       # Full history: the guard diffs against the PR's base.
-      - uses: actions/checkout@v7
+      # Keeps the job token in .git/config (zizmor artipacked): this job
+      # runs git fetch against origin, which a private caller must authenticate.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1  # zizmor: ignore[artipacked]
         with:
           fetch-depth: 0
 
