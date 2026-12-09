@@ -68,6 +68,42 @@ on:
         type: string
         required: false
         default: ""
+      allowed-warnings:
+        description: >
+          R CMD check warnings that are known, understood, and not to fail
+          the rcnst job. One check name per line, matched against the name in
+          `* checking <name> ... WARNING`, as an extended regular
+          expression anchored at both ends. Blank lines and #-comments are
+          ignored. The same input, with the same matching, as
+          r-cmd-check.yml's `allowed-warnings`; pass the same list to both.
+
+          Empty by default, which leaves `error_on = "warning"` exactly as
+          it was: a package with no entry here behaves identically.
+
+          This is an allow-list, not a switch. With a list, `error_on`
+          drops to "error" and a step after the check re-reads
+          check/*.Rcheck/00check.log and fails on any warning that is not
+          listed, so strictness is relocated rather than abandoned.
+
+          This applies to the rcnst job only, the one that runs rcmdcheck
+          with `error_on`; rlibro fails on R CMD check's exit status, which
+          a WARNING never sets, and vnu runs no check. The constants finding
+          is still named and fails as before.
+
+          The case this was written for is a package that vendors a
+          library unpatched (zufuzz.libfuzzer and libFuzzer): its `exit`,
+          `_Exit` and `stderr` are reported under "compiled code" whatever
+          the flags, and the per-object -Wno-* flags that quiet the vendored
+          tree under "compilation flags used". r-cmd-check.yml excused both,
+          and this job, with nothing of its own to report, failed on them:
+
+            compiled code
+            compilation flags used
+
+          A listed warning that stops appearing does NOT fail the job.
+        type: string
+        required: false
+        default: ""
 
 name: cran-special
 
@@ -435,9 +471,69 @@ jobs:
           rcmdcheck::rcmdcheck(
             args = c("--no-manual", "--as-cran"),
             build_args = c("--no-manual"),
-            error_on = "warning",
+            error_on = ${{ inputs.allowed-warnings == '' && '"warning"' || '"error"' }},
             check_dir = "check"
           )
+
+      # The allow-list is only meaningful if something still reads the log:
+      # with error_on = "error" a WARNING no longer fails rcmdcheck, so this
+      # step is what keeps every unlisted warning fatal. It parses the check
+      # log rather than the exit status for exactly that reason.
+      - name: Fail on any unexpected check warning
+        if: steps.src.outputs.has-src == 'true' && inputs.allowed-warnings != ''
+        shell: bash
+        env:
+          ALLOWED: ${{ inputs.allowed-warnings }}
+        run: |
+          set -eu
+
+          log=$(ls check/*.Rcheck/00check.log 2>/dev/null | head -n 1 || true)
+          if [ -z "$log" ]; then
+            echo "No check/*.Rcheck/00check.log to read: the check did not" >&2
+            echo "get far enough to report warnings." >&2
+            exit 1
+          fi
+
+          pattern=$(printf '%s\n' "$ALLOWED" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | grep -v '^#' | grep -v '^$' \
+            | paste -sd '|' -)
+
+          # The status is not always last on the header line. --as-cran
+          # turns on timings, which put "[15s/16s]" before it, and a step
+          # with output of its own (tests, vignettes) prints the status on a
+          # line of its own after that output. Matching only "... WARNING$"
+          # missed both, so a new warning on a slow build passed the gate.
+          warnings=$(awk '
+            /^\* checking / {
+              hdr = $0
+              sub(/^\* checking /, "", hdr)
+              sub(/ \.\.\..*$/, "", hdr)
+            }
+            /^\* checking .* \.\.\. (\[[^]]*\] )?WARNING$/ || /^ *(\[[^]]*\] )?WARNING$/ {
+              if (hdr != "") print hdr
+            }
+          ' "$log")
+
+          if [ -n "$warnings" ]; then
+            echo "--- warnings reported ---"
+            printf '%s\n' "$warnings"
+            echo "--- allowed ---"
+            printf '%s\n' "$pattern"
+          fi
+
+          unexpected=$(printf '%s' "$warnings" | grep -Ev "^(${pattern})$" || true)
+
+          if [ -n "$unexpected" ]; then
+            echo >&2
+            echo "Unexpected R CMD check WARNING(s), not in allowed-warnings:" >&2
+            printf '%s\n' "$unexpected" >&2
+            echo >&2
+            sed -n '/WARNING$/,/^\* checking/p' "$log" >&2
+            exit 1
+          fi
+
+          echo "No warnings outside the allow-list."
 
       # A corrupted constant ends R with "Fatal error: compiler constants were
       # modified", which R CMD check reports as an ordinary test or example

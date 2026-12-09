@@ -371,6 +371,12 @@ resolves from one runner and times out from another, a condition that is a
 WARNING only under `--as-cran` — so a quiet entry is the normal case, not
 evidence of staleness.
 
+`sanitizers.yml` (its UBSan legs), `valgrind.yml`, `lto.yml` and
+`cran-special.yml` (`rcnst`) run the same `rcmdcheck(error_on = "warning")`
+and take the same input, with the same matching and the same gate. A warning
+excused here fails those jobs unless it is listed there too, so give each
+caller the same list.
+
 ### `coverage.yml` — Test coverage
 
 Measures test coverage with [covr](https://covr.r-lib.org/), writes a
@@ -555,7 +561,17 @@ jobs:
       env: |                  # extra env for the check step
         MYPKG_SLOW_TESTS=true
       pre-install: Rscript tools/ci-binaries.R   # default empty; as in r-cmd-check.yml
+      allowed-warnings: |     # default empty; as in r-cmd-check.yml
+        compiled code
 ```
+
+`allowed-warnings` is [r-cmd-check.yml's](#allowed-warnings--one-warning-excused-the-rest-still-fatal):
+the check warnings that are not to fail the UBSan legs, one per line, matched
+against the name in `* checking <name> ... WARNING`. With a list, `error_on`
+drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log` and fails
+on any warning not listed; the UBSan report gate is separate and unchanged.
+The `asan` job needs no list: it runs `R CMD check` itself, which fails on an
+ERROR and never on a WARNING.
 
 #### How this maps to CRAN's checks
 
@@ -949,6 +965,8 @@ jobs:
     uses: pedrobtz/r-actions/.github/workflows/valgrind.yml@v1
     with:
       timeout-minutes: 60     # default
+      allowed-warnings: |     # default empty; as in r-cmd-check.yml
+        compiled code
 ```
 
 The scan is not optional extra credit. `R CMD check` does not fail on a
@@ -957,6 +975,12 @@ errors only, and the job goes green with `definitely lost` in a log nobody
 opens. Valgrind writes into the same `.Rout` files as R, so grepping the output
 is the only way, and it is what R-hub's own container scripts do.
 When the job fails, the whole check directory is uploaded as an artifact.
+
+`allowed-warnings` is [r-cmd-check.yml's](#allowed-warnings--one-warning-excused-the-rest-still-fatal):
+the check warnings that are not to fail the job, one per line. With a list,
+`error_on` drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log`
+and fails on any warning not listed. The valgrind scan is separate and
+unchanged.
 
 ### `lto.yml` — Link-Time Optimization
 
@@ -969,7 +993,17 @@ CRAN's "Additional issues: LTO" flavor.
 jobs:
   lto:
     uses: pedrobtz/r-actions/.github/workflows/lto.yml@v1
+    with:
+      allowed-warnings: |     # default empty; as in r-cmd-check.yml
+        compiled code
 ```
+
+`allowed-warnings` is [r-cmd-check.yml's](#allowed-warnings--one-warning-excused-the-rest-still-fatal):
+the check warnings that are not to fail the job, one per line. With a list,
+`error_on` drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log`
+and fails on any warning not listed. Never list `whether package can be
+installed`: an LTO mismatch is a compiler warning, and that is where the check
+reports it.
 
 ### `gctorture.yml` — GC Torture
 
@@ -1761,7 +1795,15 @@ Optional inputs:
       timeout-minutes: 30      # default, per job
       env: |                   # extra env for the rcnst and rlibro check steps
         MYPKG_SLOW_TESTS=true
+      allowed-warnings: |      # default empty; rcnst only, as in r-cmd-check.yml
+        compiled code
 ```
+
+`allowed-warnings` is [r-cmd-check.yml's](#allowed-warnings--one-warning-excused-the-rest-still-fatal),
+for `rcnst`, the one job here that fails on a check WARNING: with a list,
+`error_on` drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log`
+and fails on any warning not listed. `rlibro` fails on `R CMD check`'s exit
+status, which a WARNING does not set, and `vnu` runs no check.
 
 ### `analyzers.yml` — static analysis, starting with `-fanalyzer`
 
@@ -2640,6 +2682,11 @@ jobs:
 
 All six jobs appear under a single workflow run in the GitHub UI and execute
 in parallel.
+
+A package whose `R-CMD-check.yaml` sets `allowed-warnings` gives the same list
+to `sanitizers`, `valgrind`, `lto` and `cran-special` here; each of them runs
+`R CMD check` with `error_on = "warning"` too, and fails on a warning it was
+not told about.
 
 Copy [`examples/gctorture.yml`](examples/gctorture.yml) as well, as
 `.github/workflows/gctorture.yml`. It runs gctorture at the wide step under a
