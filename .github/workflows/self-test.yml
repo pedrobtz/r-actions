@@ -131,6 +131,22 @@ jobs:
           /tmp/cran-release/bin/pip install --quiet pyyaml
           PATH="/tmp/cran-release/bin:$PATH" bash tests/check-cran-release.sh
 
+  allowed-warnings:
+    name: allowed-warnings excuses the listed check warnings and no other
+    # Five workflows run R CMD check with error_on = "warning"; four had no
+    # allow-list, and zufuzz.libfuzzer was red in all four on two warnings
+    # r-cmd-check.yml excused (#158). One gate script, wired the same in each.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the wiring and run the gate on check logs
+        run: |
+          python3 -m venv /tmp/allowed-warnings
+          /tmp/allowed-warnings/bin/pip install --quiet pyyaml
+          PATH="/tmp/allowed-warnings/bin:$PATH" bash tests/check-allowed-warnings.sh
+
   pkgdown-cleanup:
     name: pkgdown removes agent pages and their Markdown twins
     # A page left behind publishes a package's CLAUDE.md on its site, and
