@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# cran-release.yml's tag step and the step that reports a refused tag, case
+# cran-release.yml's record step reads CRAN-SUBMISSION as DCF, whatever
+# line the SHA lands on. Its tag step and the step that reports a refused tag, case
 # by case, against a local remote. GitHub refuses the workflow token a tag
 # on a commit whose workflow files differ from the default branch (imf.data
 # 0.3.0, December 2026); a pre-receive hook here answers with GitHub's own
@@ -14,6 +15,8 @@ python3 - "$root/.github/workflows/cran-release.yml" "$work" <<'PY'
 import sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
 steps = wf["jobs"]["release"]["steps"]
+record = next(s for s in steps if s.get("id") == "record")
+open(f"{sys.argv[2]}/record.sh", "w").write(record["run"])
 tag = next(s for s in steps if s.get("id") == "tag")
 open(f"{sys.argv[2]}/tag.sh", "w").write(tag["run"])
 report = next(s for s in steps if s.get("name") == "Report a tag left to the maintainer")
@@ -101,5 +104,35 @@ rc=$?; set -e
 [ "$rc" = 1 ] && grep -q '^::error::0.3.0 is not tagged' "$work/report.log" \
   && grep -qx 'git push origin refs/tags/0.3.0' "$work/summary" \
   && ok "the report step fails with the commands" || bad "report: rc=$rc $(cat "$work/report.log")"
+
+
+# 7. The record step reads each layout write.dcf() produces: the SHA on its
+# own line, on a continuation line (a narrow console, zufft 0.2.0), and
+# either with CRLF line ends.
+r="$work/record"; git_q init -q "$r"
+( cd "$r" && printf 'Package: pkg\nVersion: 0.3.0\n' > DESCRIPTION &&
+  git_q add DESCRIPTION && git_q commit -qm one )
+full=$(git -C "$r" rev-parse HEAD)
+record_case() {   # $1: label, $2: CRAN-SUBMISSION contents
+  printf '%s' "$2" > "$r/CRAN-SUBMISSION"; : > "$r/out"
+  set +e
+  ( cd "$r" && env FILE=CRAN-SUBMISSION GITHUB_OUTPUT="$r/out" bash "$work/record.sh" > "$r/log" 2>&1 )
+  rc=$?; set -e
+  [ "$rc" = 0 ] && [ "$(output "$r" sha)" = "$full" ] && [ "$(output "$r" version)" = 0.3.0 ] \
+    && [ "$(output "$r" date)" = "2026-12-09 09:47:43 UTC" ] \
+    && ok "record: $1" || bad "record $1: rc=$rc $(cat "$r/log") $(cat "$r/out")"
+}
+record_case "SHA on its line" \
+  $'Version: 0.3.0\nDate: 2026-12-09 09:47:43 UTC\nSHA: '"$full"$'\n'
+record_case "SHA on a continuation line" \
+  $'Version: 0.3.0\nDate: 2026-12-09 09:47:43 UTC\nSHA:\n    '"$full"$'\n'
+record_case "continuation line, CRLF" \
+  $'Version: 0.3.0\r\nDate: 2026-12-09 09:47:43 UTC\r\nSHA:\r\n    '"$full"$'\r\n'
+record_case "abbreviated SHA, no final newline" \
+  $'Version: 0.3.0\nDate: 2026-12-09 09:47:43 UTC\nSHA: '"${full:0:7}"
+printf 'Version: 0.3.0\nSHA:\n' > "$r/CRAN-SUBMISSION"
+set +e; ( cd "$r" && env FILE=CRAN-SUBMISSION GITHUB_OUTPUT="$r/out" bash "$work/record.sh" > "$r/log" 2>&1 ); rc=$?; set -e
+[ "$rc" = 1 ] && grep -q 'needs both a Version: and a SHA: line' "$r/log" \
+  && ok "record: an empty SHA still fails" || bad "record empty: rc=$rc $(cat "$r/log")"
 
 exit $failed
