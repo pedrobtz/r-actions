@@ -1624,6 +1624,51 @@ fails:
 Setting `R_ENABLE_JIT=0` in `run` and `baseline-run` keeps the byte
 compiler's regex calls out of the sweep too.
 
+**Leave alone the code that cannot survive a failed allocation.** Some
+callers of `malloc` cannot be made to handle a NULL, by any change a CRAN
+package can make: gfortran's compiled code does not check `malloc` for
+automatic arrays and temporaries, and libgfortran calls `exit()` when an
+allocation fails. A package that vendors Fortran sweeps straight into them,
+and every such position is a finding nobody can fix. `exempt-callers` takes
+them out of the sweep:
+
+```yaml
+      exempt-callers: "zuprima.so|libgfortran"
+```
+
+It is a list of substrings separated by `|`, each matched literally against
+the path of the object that called the allocator: the object holding the
+return address of the call to `malloc`, `calloc` or `realloc`, with the path
+`dladdr()` reports for it — a shared object's as the dynamic loader loaded it,
+such as `/usr/lib/x86_64-linux-gnu/libgfortran.so.5` or
+`.../Library/zuprima/libs/zuprima.so`, and for the program itself the name it
+was started by (`argv[0]`). An allocation whose caller matches is neither
+counted nor failed, in the baseline as in the workload and every swept run,
+so the floor, the total and position N all leave out the same allocations.
+Everything else is swept as before: R's allocations, and the package's C
+that calls R's allocators or calls `malloc` from an object that does not
+match.
+
+- The match is against the whole path, so name a file, not a directory:
+  `zuprima` alone also matches a checkout under `.../zuprima/`.
+- The caller is the immediate one. libgfortran's own allocations are made
+  from libgfortran, so `libgfortran` covers them; an allocation made *through*
+  another library is that library's — libc's `strdup()` called from an exempt
+  object is libc's, and still swept. A wrapper that tail-calls `malloc` hands
+  its caller's return address on, so the allocation is its caller's.
+- Everything in a matching object is exempt. zuprima links PRIMA's Fortran
+  and its own C into one `zuprima.so`, so `zuprima.so` exempts both. What
+  that C allocates through R's allocators is libR's, and still swept.
+- At most 16 substrings and 1023 characters, with no whitespace; the job fails
+  on any other list, and when the workload exempted nothing, which is a
+  pattern that matches no object that allocates.
+
+The summary reports how many allocations were exempt. Measured on zuprima's
+trampoline sweep (pedrobtz/zuprima#19), with the list above: a floor of
+22,072, the workload's counted allocations down from 27,457 to 4,644, and all
+1000 swept positions handled. Empty by default: every allocation is counted
+and can be failed.
+
 ### `arch.yml` — architectures the check matrix never reaches
 
 `r-cmd-check.yml` covers CRAN's compilers well and its architectures barely at
