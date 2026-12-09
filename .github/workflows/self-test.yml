@@ -257,7 +257,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Build it from the workflow and run programs under it
-        run: bash tests/check-alloc-interposer.sh
+        # pyyaml extracts the range step, which the exempt-callers cases run.
+        run: |
+          python3 -m venv /tmp/interposer
+          /tmp/interposer/bin/pip install --quiet pyyaml
+          PATH="/tmp/interposer/bin:$PATH" bash tests/check-alloc-interposer.sh
 
   assurance:
     name: assurance check holds a package to its file

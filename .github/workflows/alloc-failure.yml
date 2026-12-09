@@ -142,6 +142,40 @@ on:
         type: string
         required: false
         default: ""
+      exempt-callers:
+        description: >
+          Code whose allocations the sweep leaves alone: `|`-separated
+          substrings of a loaded object's path. An allocation called from an
+          object whose path contains one of them is neither counted nor
+          failed, in the baseline as in every swept run, so the floor and
+          the positions describe the same allocations.
+
+          Some code cannot survive a failed allocation and cannot be changed
+          to: gfortran's compiled code does not check malloc for automatic
+          arrays and temporaries, and libgfortran exits the process when an
+          allocation fails. A package that vendors Fortran would sweep
+          straight into them. Exempting them leaves the sweep on R's
+          allocations and the package's own C:
+
+              exempt-callers: "zuprima.so|libgfortran"
+
+          The caller is the object holding the return address of the call
+          to malloc, calloc or realloc, and its path is the one the dynamic
+          loader reports for it (dladdr), such as
+          /usr/lib/x86_64-linux-gnu/libgfortran.so.5; for the program
+          itself, the name it was started by (argv[0]). Each substring is
+          matched literally against the whole path, so name a file rather
+          than a directory: `zuprima` alone also matches a checkout under
+          .../zuprima/. An allocation made through another library is that
+          library's: libc's strdup() called from an exempt object is
+          libc's, and counted. At most 16 substrings, 1023 characters in
+          all, no whitespace; the job fails if the workload exempted
+          nothing, which is a pattern that matches no loaded object.
+
+          Empty by default: every allocation is counted and can be failed.
+        type: string
+        required: false
+        default: ""
       min-target-hits:
         description: >
           Fail unless at least this many swept runs matched target-pattern.
@@ -470,6 +504,16 @@ jobs:
       # swept run was reported as a crash and the sweep found nothing but
       # its own interposer. `perl -e 1` is enough to show it;
       # tests/check-alloc-interposer.sh does, on every pull request.
+      #
+      # exempt-callers is decided per call, from the allocator's return
+      # address, because what cannot survive a failed allocation is a caller,
+      # not a size or a position. zuprima vendors PRIMA (Fortran): gfortran's
+      # code does not check malloc for automatic arrays and temporaries, and
+      # libgfortran calls exit() when one fails, so its trampoline sweep
+      # failed in code no CRAN-portable change could fix (pedrobtz/zuprima#19).
+      # Measured there with "zuprima.so|libgfortran": a floor of 22,072,
+      # the workload's counted allocations down from 27,457 to 4,644, and
+      # 1000 of 1000 swept positions handled.
       - name: Build the allocation interposer
         run: |
           set -eu
@@ -494,6 +538,13 @@ jobs:
           static char   arena[1 << 16];
           static size_t arena_used = 0;
 
+          /* ALLOC_EXEMPT_CALLERS, the exempt-callers input, split on "|". */
+          #define EXEMPT_MAX 16
+          static char        exempt_buf[1024];
+          static const char *exempt_pat[EXEMPT_MAX];
+          static int         exempt_n = 0;
+          static long        exempted = 0;
+
           /* Each block carries its size in a 16-byte header, so a realloc
              out of the arena copies what the block held -- not the new
              size, which read past it, and past the arena at its end. */
@@ -515,6 +566,23 @@ jobs:
             return (char *)p >= arena && (char *)p < arena + sizeof arena;
           }
 
+          /* Split in place, once, in init(): nothing here allocates, because
+             it runs inside the first malloc. The workflow rejects a list
+             longer than the buffer or EXEMPT_MAX before any run, so neither
+             limit cuts one short here. */
+          static void parse_exempt(const char *x) {
+            if (x == NULL || strlen(x) >= sizeof exempt_buf) return;
+            strcpy(exempt_buf, x);
+            char *p = exempt_buf;
+            for (;;) {
+              char *bar = strchr(p, '|');
+              if (bar) *bar = '\0';
+              if (*p && exempt_n < EXEMPT_MAX) exempt_pat[exempt_n++] = p;
+              if (!bar) break;
+              p = bar + 1;
+            }
+          }
+
           static void init(void) {
             if (ready || resolving) return;
             resolving = 1;
@@ -524,12 +592,35 @@ jobs:
             real_free    = (void (*)(void *))           dlsym(RTLD_NEXT, "free");
             const char *e = getenv("ALLOC_FAIL_AT");
             fail_at = e ? atol(e) : 0;
+            parse_exempt(getenv("ALLOC_EXEMPT_CALLERS"));
             resolving = 0;
             ready = 1;
           }
 
+          /* Whether the allocation was called from an exempt object. `caller`
+             is the allocator's own return address, taken in malloc, calloc
+             or realloc itself: a helper's would point back here. dladdr
+             allocates nothing in glibc -- a lookup over the loaded objects
+             under the loader's recursive lock -- so it is safe inside malloc;
+             with no list it is never called, and the interposer behaves as
+             it did before the input existed. */
+          static int exempt(void *caller) {
+            Dl_info info;
+            if (exempt_n == 0) return 0;
+            if (!dladdr(caller, &info) || info.dli_fname == NULL) return 0;
+            for (int i = 0; i < exempt_n; i++) {
+              if (strstr(info.dli_fname, exempt_pat[i])) {
+                exempted++;
+                return 1;
+              }
+            }
+            return 0;
+          }
+
           /* Counts every allocation whether or not one is being failed, so a
-             pass with injection off reports how many there are to sweep. */
+             pass with injection off reports how many there are to sweep. An
+             exempt allocation never gets here, so it is not counted and
+             cannot be failed, in the baseline as in the sweep. */
           static int should_fail(void) {
             long n = ++counter;
             return fail_at > 0 && n == fail_at;
@@ -539,6 +630,7 @@ jobs:
             if (resolving) return arena_alloc(size);
             init();
             if (!real_malloc) return arena_alloc(size);
+            if (exempt(__builtin_return_address(0))) return real_malloc(size);
             if (should_fail()) { errno = ENOMEM; return NULL; }
             return real_malloc(size);
           }
@@ -552,6 +644,7 @@ jobs:
               return p;
             }
             init();
+            if (exempt(__builtin_return_address(0))) return real_calloc(nmemb, size);
             if (should_fail()) { errno = ENOMEM; return NULL; }
             return real_calloc(nmemb, size);
           }
@@ -567,6 +660,7 @@ jobs:
               return p;
             }
             if (!real_realloc) return arena_alloc(size);
+            if (exempt(__builtin_return_address(0))) return real_realloc(ptr, size);
             if (should_fail()) { errno = ENOMEM; return NULL; }
             return real_realloc(ptr, size);
           }
@@ -579,14 +673,19 @@ jobs:
             if (real_free) real_free(ptr);
           }
 
-          __attribute__((destructor))
-          static void report(void) {
-            const char *path = getenv("ALLOC_COUNT_FILE");
+          static void write_count(const char *var, long n) {
+            const char *path = getenv(var);
             if (!path) return;
             FILE *f = fopen(path, "w");
             if (!f) return;
-            fprintf(f, "%ld\n", counter);
+            fprintf(f, "%ld\n", n);
             fclose(f);
+          }
+
+          __attribute__((destructor))
+          static void report(void) {
+            write_count("ALLOC_COUNT_FILE", counter);
+            write_count("ALLOC_EXEMPT_COUNT_FILE", exempted);
           }
           CSRC
           gcc -shared -fPIC -O1 -o failmalloc.so failmalloc.c -ldl
@@ -595,14 +694,42 @@ jobs:
       # Two counting passes, no injection. The floor is what the interpreter
       # spends before the package is reached; the total is everything the
       # workload allocates. The sweep is the gap between them.
+      #
+      # ALLOC_EXEMPT_CALLERS is in the environment of both passes and of
+      # every swept run, so an exempt allocation is missing from the floor,
+      # the total and the positions alike: position N is the same allocation
+      # in all three.
       - name: Measure the sweep range
         id: range
         env:
           RUN_COMMAND: ${{ inputs.run }}
           BASELINE_COMMAND: ${{ inputs.baseline-run }}
           CAP: ${{ inputs.max-allocations }}
+          ALLOC_EXEMPT_CALLERS: ${{ inputs.exempt-callers }}
         run: |
           set -eu
+
+          # The interposer cannot report a bad list from inside malloc, so it
+          # is checked here, against the interposer's limits. Whitespace is
+          # refused rather than trimmed: "a | b" is a folded YAML scalar or a
+          # typo, and a path that holds a space is no use as a pattern.
+          if [ -n "$ALLOC_EXEMPT_CALLERS" ]; then
+            case "$ALLOC_EXEMPT_CALLERS" in
+              *[[:space:]]*)
+                echo "::error::exempt-callers holds whitespace; give \`|\`-separated substrings with none around the bars"
+                exit 1 ;;
+            esac
+            if [ "${#ALLOC_EXEMPT_CALLERS}" -gt 1023 ]; then
+              echo "::error::exempt-callers is ${#ALLOC_EXEMPT_CALLERS} characters; the interposer holds 1023"
+              exit 1
+            fi
+            parts=$(printf '%s\n' "$ALLOC_EXEMPT_CALLERS" | tr '|' '\n' | grep -c . || true)
+            if [ "$parts" -eq 0 ] || [ "$parts" -gt 16 ]; then
+              echo "::error::exempt-callers names ${parts} substrings; give 1 to 16"
+              exit 1
+            fi
+          fi
+
           export LD_PRELOAD="${GITHUB_WORKSPACE}/failmalloc.so"
 
           ALLOC_COUNT_FILE="${GITHUB_WORKSPACE}/floor.count" \
@@ -612,6 +739,7 @@ jobs:
           # positions and reported "all handled".
           status=0
           ALLOC_COUNT_FILE="${GITHUB_WORKSPACE}/total.count" \
+          ALLOC_EXEMPT_COUNT_FILE="${GITHUB_WORKSPACE}/exempt.count" \
             sh -c "$RUN_COMMAND" > run.log 2>&1 || status=$?
           unset LD_PRELOAD
 
@@ -623,9 +751,17 @@ jobs:
 
           floor=$(cat floor.count 2>/dev/null || echo 0)
           total=$(cat total.count 2>/dev/null || echo 0)
+          exempted=$(cat exempt.count 2>/dev/null || echo 0)
 
           if [ "$total" -le 0 ]; then
             echo "::error::the interposer counted no allocations; LD_PRELOAD did not take effect"
+            exit 1
+          fi
+
+          # A list that matched nothing would sweep every allocation, as if it
+          # were empty, while the caller believes some are exempt.
+          if [ -n "$ALLOC_EXEMPT_CALLERS" ] && [ "$exempted" -le 0 ]; then
+            echo "::error::exempt-callers (${ALLOC_EXEMPT_CALLERS}) exempted no allocation of the workload; it matches no loaded object that allocates"
             exit 1
           fi
 
@@ -641,7 +777,10 @@ jobs:
           echo "total=${total}" >> "$GITHUB_OUTPUT"
           echo "start=${start}" >> "$GITHUB_OUTPUT"
           echo "end=${end}"     >> "$GITHUB_OUTPUT"
+          echo "exempted=${exempted}" >> "$GITHUB_OUTPUT"
           echo "startup floor: ${floor}   workload total: ${total}"
+          [ -z "$ALLOC_EXEMPT_CALLERS" ] ||
+            echo "exempt, not counted (callers matching ${ALLOC_EXEMPT_CALLERS}): ${exempted}"
           echo "sweeping ${start}..${end}"
 
       # An exit status of 128+n is death by signal n, which is the finding
@@ -661,6 +800,9 @@ jobs:
           END: ${{ steps.range.outputs.end }}
           FLOOR: ${{ steps.range.outputs.floor }}
           TOTAL: ${{ steps.range.outputs.total }}
+          EXEMPTED: ${{ steps.range.outputs.exempted }}
+          # Read by the interposer in every swept run, as in the range step.
+          ALLOC_EXEMPT_CALLERS: ${{ inputs.exempt-callers }}
         run: |
           set -eu
           : > crashes.txt
@@ -723,6 +865,8 @@ jobs:
             echo "|:--|--:|"
             echo "| allocations before the workload | ${FLOOR} |"
             echo "| allocations in the workload | ${TOTAL} |"
+            [ -z "${ALLOC_EXEMPT_CALLERS:-}" ] ||
+              echo "| exempt, not counted (callers matching \`${ALLOC_EXEMPT_CALLERS}\`) | ${EXEMPTED:-0} |"
             echo "| failures injected | ${checked} |"
             echo "| **died on a signal** | ${crashes} |"
             [ -z "$IGNORE" ] || echo "| died on a signal outside the package (/${IGNORE}/) | ${foreign} |"
