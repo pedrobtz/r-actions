@@ -751,7 +751,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: r-lib/actions/setup-pandoc@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-pandoc@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
 
       # See the `rust` input. The Windows target is the part that is easy to
       # miss: rustup's default host there is MSVC, while R links with Rtools'
@@ -797,7 +797,7 @@ jobs:
       # rows that omit it, which is what the r-lib template does too. It
       # matters only for an R-devel row, where the default agent can resolve
       # to packages built for the wrong R.
-      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           r-version: ${{ matrix.config.r }}
           http-user-agent: ${{ matrix.config.http-user-agent }}
@@ -811,7 +811,7 @@ jobs:
           set -eu
           bash -c "$PRE_INSTALL"
 
-      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-r-dependencies@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           extra-packages: any::rcmdcheck
           needs: check
@@ -884,7 +884,7 @@ jobs:
       # error-on drops to "error" only when the caller listed warnings it
       # accepts; the gate step below then re-imposes the same strictness
       # against that list. With no list this is the action's own default.
-      - uses: r-lib/actions/check-r-package@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/check-r-package@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           args: ${{ inputs.args }}
           build_args: ${{ inputs.build-args }}
