@@ -348,6 +348,25 @@ jobs:
           /tmp/keep-going/bin/pip install --quiet pyyaml
           PATH="/tmp/keep-going/bin:$PATH" bash tests/check-keep-going.sh
 
+  pre-build:
+    name: fuzz pre-build, link-flags and reach-sources fuzz and count a library
+    # A library built without the flags pre-build is handed still links and
+    # fuzzes green, finding nothing in it, and a reach table that counts the
+    # wrong files still exits 0. A fixture library with a known overflow and
+    # a known unentered function, and no `sources`, notices both.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install clang and llvm
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm
+      - name: Build, fuzz and measure the fixture library
+        run: |
+          python3 -m venv /tmp/pre-build
+          /tmp/pre-build/bin/pip install --quiet pyyaml
+          PATH="/tmp/pre-build/bin:$PATH" bash tests/check-pre-build.sh
+
   rchk:
     name: rchk reports a known PROTECT bug and refuses an empty analysis
     # Two ways for rchk to look green while checking nothing: an image that

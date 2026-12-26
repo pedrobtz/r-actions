@@ -1526,11 +1526,67 @@ at `.github-packages/<repo>`, for headers that come from a package not on CRAN
       cflags: -g -O1 -fno-omit-frame-pointer -Iinst/include -I.github-packages/zufast/inst/include
 ```
 
+#### A library with a build system of its own
+
+The target is one clang command: the harness and `sources`. A package that
+wraps a library built some other way, such as Vectorscan's `libhs` (C++,
+about 300 files, cmake and Boost), cannot fit there. Three inputs, all empty
+by default, let it in:
+
+- `pre-build` is a bash command run in the checkout before each build of the
+  target: once before the fuzz build, and once again before the coverage
+  build that [Fuzz reach](#fuzz-reach) makes. It sees `FUZZ_CC` and
+  `FUZZ_CXX` (clang and clang++), `FUZZ_CFLAGS` and `FUZZ_CXXFLAGS`, and
+  `FUZZ_OUT`, an empty directory of its own for each build.
+- `link-flags` is appended to the link after the harness and the sources:
+  the archives `pre-build` made, and what they need. `$FUZZ_OUT` (or
+  `${FUZZ_OUT}`) in it is that build's directory. Nothing else is expanded.
+- `reach-sources` names the files the reach table counts, in place of
+  `sources`. It takes globs, one or more a line, with `**` for any depth.
+  Each glob must match a file.
+
+For the fuzz build the flags are `cflags` plus the `sanitizers` list, with
+`fuzzer` replaced by `fuzzer-no-link`. For the reach build they are `cflags`
+plus `-fsanitize=fuzzer-no-link -fprofile-instr-generate
+-fcoverage-mapping`. Build the library with them. A library compiled with
+other flags still links and fuzzes, but ASan and UBSan see nothing inside
+it and reach counts none of it. With `link-flags` set, `sources` may be empty
+(`sources: ""`) when the harness calls the library directly.
+
+```yaml
+    with:
+      harness: tools/fuzz/scan.cpp
+      sources: ""
+      pre-build: |
+        sudo apt-get install -y -q libboost-dev ragel
+        cmake -S src/vectorscan -B "$FUZZ_OUT" \
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          -DCMAKE_C_COMPILER="$FUZZ_CC" -DCMAKE_CXX_COMPILER="$FUZZ_CXX" \
+          -DCMAKE_C_FLAGS="$FUZZ_CFLAGS" -DCMAKE_CXX_FLAGS="$FUZZ_CXXFLAGS" \
+          -DBUILD_STATIC_LIBS=ON -DFAT_RUNTIME=OFF
+        cmake --build "$FUZZ_OUT" --target hs -j "$(nproc)"
+      link-flags: $FUZZ_OUT/lib/libhs.a -lstdc++ -lm
+      cflags: -g -O1 -fno-omit-frame-pointer -Isrc/vectorscan/src
+      reach-sources: |
+        src/vectorscan/src/**/*.c
+        src/vectorscan/src/**/*.cpp
+```
+
+The cmake options above are illustrative. The library is built twice per
+run, once instrumented for fuzzing and once for coverage, and reach runs only
+after a green fuzz run. Nothing about either build is cached. The corpus
+cache holds inputs, which stay valid across a rebuild, so its key needs none
+of these inputs. `tests/check-pre-build.sh` builds a two-file C and C++
+library this way, with `sources` empty: ASan reports the library's own heap
+overflow, and the reach table counts the library's files and not the
+harness.
+
 #### Fuzz reach
 
 A green run proves no input crashed. It cannot say which code no input ever
 entered. After a green run, the job therefore builds the same sources for
-coverage, replays the corpus once, and reports on `sources` alone:
+coverage, replays the corpus once, and reports on `sources` alone, or on
+`reach-sources` when that is set:
 
 - a per-file table of lines, branch outcomes and functions reached;
 - the functions no input enters;

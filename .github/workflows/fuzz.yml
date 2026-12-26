@@ -66,6 +66,10 @@ on:
           R-facing C in src/ -- init.c, anything calling Rf_* -- because those
           need R's headers and are not what a fuzz target should contain. Name
           the library's own files, or use `exclude-sources`.
+
+          With `link-flags` set, the code under test can come from those
+          instead, and `sources` may match nothing: set it to an empty
+          string.
         type: string
         required: false
         default: src/*.c
@@ -94,6 +98,56 @@ on:
         type: string
         required: false
         default: -g -O1 -fno-omit-frame-pointer
+      pre-build:
+        description: >
+          A shell command run in the checkout, with bash, before each build
+          of the target: once before the fuzz build and once before the
+          coverage build that `Fuzz reach` makes. It is for a library the
+          target links that a single clang command cannot compile, such as a
+          C++ library built with cmake. It runs on the same runner and with
+          the same clang as the build, and sees:
+
+          `FUZZ_CC` and `FUZZ_CXX`, clang and clang++.
+          `FUZZ_CFLAGS` and `FUZZ_CXXFLAGS`, which are the same flags: for
+          the fuzz build, `cflags` plus `-fsanitize=` with the `sanitizers`
+          list and `fuzzer` replaced by `fuzzer-no-link`; for the reach
+          build, `cflags` plus `-fsanitize=fuzzer-no-link
+          -fprofile-instr-generate -fcoverage-mapping`. Compile the library
+          with them, or its code is neither instrumented for the fuzzer nor
+          counted by reach.
+          `FUZZ_OUT`, an empty directory outside the checkout, a different
+          one for each build. Put what the build makes there and name it in
+          `link-flags`.
+
+          Do not put secrets here: workflow inputs are not masked in logs.
+        type: string
+        required: false
+        default: ""
+      link-flags:
+        description: >
+          Extra arguments for the link, placed after the harness and the
+          sources: the archives `pre-build` made and the libraries they
+          need, such as `$FUZZ_OUT/lib/libhs.a -lstdc++ -lm`. `$FUZZ_OUT` and
+          `${FUZZ_OUT}` are replaced by that build's directory; nothing else
+          is expanded, and the rest is split on whitespace, as `cflags` is.
+        type: string
+        required: false
+        default: ""
+      reach-sources:
+        description: >
+          The files the `Fuzz reach` table counts, in place of `sources`:
+          shell globs, one or more per line, expanded from the repository
+          root with `**` matching any depth. For a target whose code is
+          mostly in a library `pre-build` builds, whose files `sources` does
+          not name. Name the sources as they are in the checkout; each must
+          match at least one file. Empty, the default, counts `sources`.
+
+              reach-sources: |
+                src/vectorscan/src/**/*.c
+                src/vectorscan/src/**/*.cpp
+        type: string
+        required: false
+        default: ""
       sanitizers:
         description: >
           The -fsanitize= list. `fuzzer` is the engine and must stay.
@@ -207,7 +261,7 @@ on:
       reach-floor:
         description: >
           Fail when the corpus reaches less than this percentage of the
-          lines in `sources`. After a green run, the job replays the corpus
+          lines in `sources` (or `reach-sources`, when set). After a green run, the job replays the corpus
           through a coverage build and reports what it reaches: a per-file
           table, the functions no input enters, the conditions inputs only
           ever take one way, and the lines no input reaches. 0, the default,
@@ -676,6 +730,7 @@ jobs:
           SOURCES: ${{ inputs.sources }}
           EXCLUDES: ${{ inputs.exclude-sources }}
           HARNESS: ${{ inputs.harness }}
+          LINK_FLAGS: ${{ inputs.link-flags }}
         run: |
           set -eu
           if [ ! -f "$HARNESS" ]; then
@@ -707,20 +762,60 @@ jobs:
           done
 
           if [ ! -s sources.txt ]; then
+            # A target whose code is all in a library pre-build makes needs
+            # no sources of its own; anything else that matched nothing is a
+            # mistake in the glob.
+            if [ -n "${LINK_FLAGS:-}" ]; then
+              echo "no sources matched '${SOURCES}': the target is the harness and link-flags."
+              exit 0
+            fi
             echo "::error::no sources matched '${SOURCES}' after exclusions"
             exit 1
           fi
           echo "--- fuzzing these ---"
           cat sources.txt
 
+      # `pre-build` and `link-flags` are for a target that links a library
+      # one clang command cannot build: vectorscan's libhs, ~300 C++ files
+      # under cmake. The same two functions are in `Fuzz reach`, which runs
+      # them again with coverage flags.
       - name: Build the fuzz target
+        id: build
         env:
           HARNESS: ${{ inputs.harness }}
           CFLAGS_IN: ${{ inputs.cflags }}
           SANITIZERS: ${{ inputs.sanitizers }}
           EMBED_R: ${{ inputs.embed-r }}
+          PRE_BUILD: ${{ inputs.pre-build }}
+          LINK_FLAGS: ${{ inputs.link-flags }}
         run: |
           set -eu
+          # $1: the flags the library is built with; $2: its FUZZ_OUT.
+          # Empty and recreated each time, so nothing a previous build left
+          # (the fuzz build's archive, under the reach build) is linked.
+          pre_build() {
+            rm -rf "$2" && mkdir -p "$2"
+            [ -n "${PRE_BUILD:-}" ] || return 0
+            echo "--- pre-build (FUZZ_OUT=$2) ---"
+            FUZZ_CC=clang FUZZ_CXX=clang++ FUZZ_CFLAGS="$1" FUZZ_CXXFLAGS="$1" FUZZ_OUT="$2" \
+              bash -euo pipefail -c "$PRE_BUILD" \
+              || { echo "::error::pre-build failed"; return 1; }
+          }
+          # $1: FUZZ_OUT. Only that variable is replaced; the caller's text is
+          # never evaluated. Split on whitespace by the caller of this.
+          link_flags() {
+            local s=${LINK_FLAGS:-}
+            s=${s//'${FUZZ_OUT}'/$1}
+            s=${s//'$FUZZ_OUT'/$1}
+            printf '%s' "$s"
+          }
+          out="${RUNNER_TEMP:-/tmp}/fuzz-out/fuzz"
+          # `fuzzer` links libFuzzer's main(), which a library must not; the
+          # rest of the list instruments it as the target is.
+          lib_san=$(printf '%s' "$SANITIZERS" | tr ',' '\n' \
+                    | sed 's/^fuzzer$/fuzzer-no-link/' | paste -sd, -)
+          pre_build "$CFLAGS_IN -fsanitize=${lib_san}" "$out"
+
           r_cppflags=""
           r_ldflags=""
           if [ "$EMBED_R" = true ]; then
@@ -735,7 +830,7 @@ jobs:
           fi
           # shellcheck disable=SC2046,SC2086
           clang $CFLAGS_IN $r_cppflags "-fsanitize=${SANITIZERS}" \
-            "$HARNESS" $(cat sources.txt) -o fuzz-target $r_ldflags
+            "$HARNESS" $(cat sources.txt) $(link_flags "$out") -o fuzz-target $r_ldflags
 
           # Verify rather than assume, as every other instrumented job here
           # does. A target built without the harness compiled in, or without
@@ -867,6 +962,8 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
           STATUS: ${{ steps.run.outputs.status }}
+          PRE_BUILD: ${{ inputs.pre-build }}
+          LINK_FLAGS: ${{ inputs.link-flags }}
         run: |
           set -euo pipefail
           ws=${GITHUB_WORKSPACE:-$PWD}
@@ -918,8 +1015,12 @@ jobs:
             echo "Rebuild the target and replay the input:"
             echo
             echo '```sh'
+            if [ -n "${PRE_BUILD:-}" ]; then
+              echo "# first pre-build, with FUZZ_CC, FUZZ_CFLAGS and FUZZ_OUT as the fuzz job sets them:"
+              printf '%s\n' "$PRE_BUILD"
+            fi
             # shellcheck disable=SC2046
-            echo "clang ${CFLAGS_IN} -fsanitize=${SANITIZERS} ${HARNESS} $(tr '\n' ' ' 2>/dev/null < sources.txt)-o fuzz-target"
+            echo "clang ${CFLAGS_IN} -fsanitize=${SANITIZERS} ${HARNESS} $(tr '\n' ' ' 2>/dev/null < sources.txt)${LINK_FLAGS:+$LINK_FLAGS }-o fuzz-target"
             echo "ASAN_OPTIONS=${ASAN_OPTIONS:-} UBSAN_OPTIONS=${UBSAN_OPTIONS:-} ./fuzz-target ${input:-<input>}"
             echo '```'
             # Most crashing inputs are a few bytes, and an issue outlives the
@@ -964,6 +1065,8 @@ jobs:
           EXTRA: ${{ inputs.libfuzzer-args }}
           EMBED_R: ${{ inputs.embed-r }}
           MAX_FINDINGS: ${{ inputs.max-findings }}
+          PRE_BUILD: ${{ inputs.pre-build }}
+          LINK_FLAGS: ${{ inputs.link-flags }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: |
@@ -1023,6 +1126,9 @@ jobs:
                           break
               return "\n".join(out)
 
+          pre_build = os.environ.get("PRE_BUILD", "").strip()
+          link = os.environ.get("LINK_FLAGS", "").strip()
+          link = link + " " if link else ""
           sources = ""
           if os.path.exists("sources.txt"):
               sources = " ".join(open("sources.txt").read().split()) + " "
@@ -1059,8 +1165,10 @@ jobs:
                     f"which is kept for 7 days; the smallest is `{sample}`."]
               if ex:
                   md += ["", "```text", ex, "```"]
-              md += ["", "Rebuild the target and replay the input:", "", "```sh",
-                     f"clang {os.environ.get('CFLAGS_IN', '')} -fsanitize={os.environ.get('SANITIZERS', '')} {harness} {sources}-o fuzz-target",
+              md += ["", "Rebuild the target and replay the input:", "", "```sh"]
+              if pre_build:
+                  md += ["# first pre-build, with FUZZ_CC, FUZZ_CFLAGS and FUZZ_OUT as the fuzz job sets them:", pre_build]
+              md += [f"clang {os.environ.get('CFLAGS_IN', '')} -fsanitize={os.environ.get('SANITIZERS', '')} {harness} {sources}{link}-o fuzz-target",
                      f"ASAN_OPTIONS={os.environ.get('ASAN_OPTIONS', '')} UBSAN_OPTIONS={os.environ.get('UBSAN_OPTIONS', '')} ./fuzz-target {sample}",
                      "```"]
               if os.path.getsize(sample) <= 4096:
@@ -1122,27 +1230,84 @@ jobs:
       # input ever entered, or which conditions the inputs only ever took
       # one way -- the shape of a bug that needs the other side. The same
       # sources, built for coverage instead of with sanitizers, replay the
-      # corpus once each (-runs=0), and llvm-cov reports on `sources` alone.
+      # corpus once each (-runs=0), and llvm-cov reports on `sources` alone,
+      # or on `reach-sources` when it is set. A `pre-build` library is built
+      # again for coverage, into a FUZZ_OUT of its own.
       - name: Fuzz reach
+        id: reach
         if: success()
         env:
           HARNESS: ${{ inputs.harness }}
           CFLAGS_IN: ${{ inputs.cflags }}
           EMBED_R: ${{ inputs.embed-r }}
           FLOOR: ${{ inputs.reach-floor }}
+          PRE_BUILD: ${{ inputs.pre-build }}
+          LINK_FLAGS: ${{ inputs.link-flags }}
+          REACH_SOURCES: ${{ inputs.reach-sources }}
         run: |
           # pipefail: the report is piped into tee, and without it the floor's
           # exit status is tee's, so a floor never fails.
           set -euo pipefail
+          # As in "Build the fuzz target".
+          pre_build() {
+            rm -rf "$2" && mkdir -p "$2"
+            [ -n "${PRE_BUILD:-}" ] || return 0
+            echo "--- pre-build (FUZZ_OUT=$2) ---"
+            FUZZ_CC=clang FUZZ_CXX=clang++ FUZZ_CFLAGS="$1" FUZZ_CXXFLAGS="$1" FUZZ_OUT="$2" \
+              bash -euo pipefail -c "$PRE_BUILD" \
+              || { echo "::error::pre-build failed"; return 1; }
+          }
+          link_flags() {
+            local s=${LINK_FLAGS:-}
+            s=${s//'${FUZZ_OUT}'/$1}
+            s=${s//'$FUZZ_OUT'/$1}
+            printf '%s' "$s"
+          }
+          cov="-fprofile-instr-generate -fcoverage-mapping"
+          out="${RUNNER_TEMP:-/tmp}/fuzz-out/reach"
+          pre_build "$CFLAGS_IN -fsanitize=fuzzer-no-link $cov" "$out"
+
+          # The files the table counts. Unquoted on purpose, as in "Collect
+          # the sources": these are globs the caller wrote. globstar makes
+          # `**` cross directories, which a vendored library's tree needs.
+          if [ -n "${REACH_SOURCES:-}" ]; then
+            : > reach-sources.txt
+            shopt -s globstar
+            while IFS= read -r line; do
+              # Split the line into its globs without expanding them yet, so
+              # that each glob is held to matching something.
+              set -f
+              # shellcheck disable=SC2086
+              set -- $line
+              set +f
+              for pat in "$@"; do
+                n=0
+                for f in $pat; do
+                  [ -f "$f" ] || continue
+                  printf '%s\n' "$f" >> reach-sources.txt; n=$((n + 1))
+                done
+                if [ "$n" -eq 0 ]; then
+                  echo "::error::reach-sources: '${pat}' matches no file"
+                  exit 1
+                fi
+              done
+            done <<<"$REACH_SOURCES"
+            shopt -u globstar
+            sort -u -o reach-sources.txt reach-sources.txt
+            echo "reach counts $(wc -l < reach-sources.txt | tr -d ' ') file(s) from reach-sources"
+          else
+            cp sources.txt reach-sources.txt
+          fi
+
           r_cppflags=""; r_ldflags=""
           if [ "$EMBED_R" = true ]; then
             r_home=$(R RHOME)
             r_cppflags=$(R CMD config --cppflags)
             r_ldflags="-L$r_home/lib -lR -Wl,-rpath,$r_home/lib"
           fi
-          # shellcheck disable=SC2046
-          clang $CFLAGS_IN $r_cppflags -fsanitize=fuzzer -fprofile-instr-generate \
-            -fcoverage-mapping "$HARNESS" $(cat sources.txt) -o fuzz-reach $r_ldflags
+          # shellcheck disable=SC2046,SC2086
+          clang $CFLAGS_IN $r_cppflags -fsanitize=fuzzer $cov \
+            "$HARNESS" $(cat sources.txt) $(link_flags "$out") -o fuzz-reach $r_ldflags
           leaks=""; if [ "$EMBED_R" = true ]; then leaks="-detect_leaks=0"; fi
           # shellcheck disable=SC2086
           LLVM_PROFILE_FILE=reach.profraw ./fuzz-reach -runs=0 $leaks corpus > reach-run.log 2>&1 \
@@ -1150,7 +1315,7 @@ jobs:
           llvm-profdata merge -sparse reach.profraw -o reach.profdata
           # shellcheck disable=SC2046
           llvm-cov export ./fuzz-reach -instr-profile=reach.profdata -format=lcov \
-            $(cat sources.txt) > fuzz-reach.lcov
+            $(cat reach-sources.txt) > fuzz-reach.lcov
 
           python3 - fuzz-reach.lcov "$FLOOR" <<'PY' | tee fuzz-reach.txt
           import os, sys
@@ -1235,7 +1400,7 @@ jobs:
                   print(f"{name}: " + " ".join(str(x) if x == y else f"{x}-{y}" for x, y in ranges))
           total = 100 * T[1] / T[0] if T[0] else 0
           if total < floor:
-              print(f"::error::the corpus reaches {total:.1f}% of the lines in sources, "
+              print(f"::error::the corpus reaches {total:.1f}% of the lines it counts, "
                     f"below the reach-floor of {floor:g}%")
               sys.exit(1)
           PY
