@@ -30,6 +30,10 @@ jobs:
       # The long run keeps going after a finding and reports every distinct
       # one; a pull request stops at the first, for a fast red.
       keep-going: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      # For a library with a build system of its own (README, fuzz.yml):
+      # pre-build: tools/fuzz/build-lib.sh   # builds into $FUZZ_OUT with $FUZZ_CC, $FUZZ_CFLAGS
+      # link-flags: $FUZZ_OUT/lib/libfoo.a -lstdc++
+      # reach-sources: src/foo/**/*.c
 
   # A red scheduled run otherwise notifies only whoever last edited the cron
   # line. This files one issue per distinct finding, labelled fuzz, with the
