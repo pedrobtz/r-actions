@@ -442,25 +442,26 @@ jobs:
       # One mull-runner per binary. The IDE reporter prints one
       # "file:line:col: warning: Survived: ..." line per surviving mutant,
       # which is what the summary is built from. The Elements reporter
-      # writes the same mutants as mutation-testing-elements JSON, one file
-      # per binary under $RUNNER_TEMP/elements, for the HTML report. IDE is
-      # named first: Elements asserts that there is at least one mutant, and
-      # a run with none must still print what the IDE reporter has.
+      # writes the same mutants as mutation-testing-elements JSON, for the
+      # HTML report, in a directory of its own per binary. No
+      # `--report-name`: given one, Mull 0.35.0 writes the IDE report to
+      # `<name>.txt` in place of the log, and the summary finds nothing
+      # (measured on zumsgpack, 2026-12-27). IDE is named first, so its
+      # report is out before Elements runs.
       - name: Run the mutants
         env:
           TESTS: ${{ inputs.tests }}
         run: |
           set -eu
           : > "$RUNNER_TEMP/mull.log"
-          mkdir -p "$RUNNER_TEMP/elements"
           i=0
           for t in $TESTS; do
             [ -x "$t" ] || { echo "::error::$t is not an executable the build produced"; exit 1; }
             i=$((i + 1))
+            mkdir -p "$RUNNER_TEMP/elements/$i"
             echo "::group::mull-runner $t"
             "$MULL_RUNNER" --ide-reporter-show-killed \
-              --reporters IDE --reporters Elements \
-              --report-dir "$RUNNER_TEMP/elements" --report-name "mull-$i" \
+              --reporters IDE --reporters Elements --report-dir "$RUNNER_TEMP/elements/$i" \
               "$t" 2>&1 | tee -a "$RUNNER_TEMP/mull.log" || true
             echo "::endgroup::"
           done
@@ -521,7 +522,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          reports=("$RUNNER_TEMP"/elements/mull-*.json)
+          reports=("$RUNNER_TEMP"/elements/*/*.json)
           if [ ${#reports[@]} -eq 0 ]; then
             echo "::warning::Mull wrote no Elements report, so there is no HTML report"
             exit 0
