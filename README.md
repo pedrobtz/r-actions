@@ -1999,6 +1999,15 @@ test directories. `mutators` picks Mull's mutators, and the default is Mull's
 own set. The summary has a per-file table of killed and surviving mutants
 and the first 200 survivors; the `mutation` artifact has them all.
 
+The same mutants come as a page too. Mull's Elements reporter writes
+[mutation-testing-elements](https://stryker-mutator.io/docs/mutation-testing-elements/)
+JSON, and the job inlines it with Stryker's script (pinned, checked by
+hash) into `mutation-report.html`: each source file with its mutants
+marked in place, filterable by status. It is a single file that opens
+offline, uploaded unzipped as the `mutation-report.html` artifact, and
+inside the `mutation` artifact with `mutation-report.json`. A line under
+the summary gives its totals. Building the page never fails the job.
+
 It is slow, so call it on a schedule or by dispatch. It is reported, never
 gated. Some survivors are equivalent mutants that change nothing observable,
 and an allocation-failure branch survives unless the tests inject failures.

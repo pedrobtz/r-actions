@@ -69,5 +69,27 @@ if [ "$part" = all ] || [ "$part" = mutation ]; then
     echo "FAIL mutation: a mutant of the tested line 7 survived"; failed=1
   else echo "ok   mutation: nothing on the tested line survives"; fi
   want "$d/summary.md" '| `src/lib.c` |' "mutation: the summary has the per-file row"
+  # The HTML report: the same answer in the Elements JSON, the page built
+  # from it, and the summary line. The pinned script comes from npm.
+  els=$(python3 - "$root/.github/workflows/mutation.yml" <<'PY'
+import sys, yaml
+s = next(s for s in yaml.safe_load(open(sys.argv[1]))["jobs"]["mutation"]["steps"] if s.get("id") == "elements")
+print(" ".join(f"{k}={v}" for k, v in s["env"].items()))
+PY
+)
+  # shellcheck disable=SC2086
+  ( cd "$d" && env $els GITHUB_WORKSPACE="$d" RUNNER_TEMP="$d/tmp" GITHUB_STEP_SUMMARY="$d/summary.md" \
+      bash "$work/mut-build.sh" > "$d/build.log" 2>&1 ) \
+    || { echo "FAIL mutation: the HTML report step failed"; cat "$d/build.log"; failed=1; }
+  jq -r '.files | to_entries[] | .key as $f | .value.mutants[] | "\($f):\(.location.start.line) \(.mutatorName) \(.status)"' \
+    "$d/mutation-report.json" > "$d/elements.txt" 2>&1 || true
+  want "$d/elements.txt" '^src/lib.c:5 cxx_gt_to_ge Survived$' "mutation: the JSON has line 5's survivor, path repository-relative"
+  want "$d/elements.txt" '^src/lib.c:7 cxx_gt_to_ge Killed$' "mutation: the JSON has line 7's killed mutant"
+  want "$d/mutation-report.html" '<mutation-test-report-app' "mutation: the page carries the report element"
+  want "$d/mutation-report.html" '"status":"Survived"' "mutation: the page embeds the report"
+  if grep -q 'unpkg.com\|src="[^"]*\.json"' "$d/mutation-report.html"; then
+    echo "FAIL mutation: the page loads something from outside itself"; failed=1
+  else echo "ok   mutation: the page is self-contained"; fi
+  want "$d/summary.md" '^\*\*HTML report:\*\* [0-9]* mutants in 1 file, [1-9][0-9]* survived' "mutation: the summary has the report line"
 fi
 exit $failed

@@ -441,17 +441,27 @@ jobs:
 
       # One mull-runner per binary. The IDE reporter prints one
       # "file:line:col: warning: Survived: ..." line per surviving mutant,
-      # which is what the summary is built from.
+      # which is what the summary is built from. The Elements reporter
+      # writes the same mutants as mutation-testing-elements JSON, one file
+      # per binary under $RUNNER_TEMP/elements, for the HTML report. IDE is
+      # named first: Elements asserts that there is at least one mutant, and
+      # a run with none must still print what the IDE reporter has.
       - name: Run the mutants
         env:
           TESTS: ${{ inputs.tests }}
         run: |
           set -eu
           : > "$RUNNER_TEMP/mull.log"
+          mkdir -p "$RUNNER_TEMP/elements"
+          i=0
           for t in $TESTS; do
             [ -x "$t" ] || { echo "::error::$t is not an executable the build produced"; exit 1; }
+            i=$((i + 1))
             echo "::group::mull-runner $t"
-            "$MULL_RUNNER" --ide-reporter-show-killed "$t" 2>&1 | tee -a "$RUNNER_TEMP/mull.log" || true
+            "$MULL_RUNNER" --ide-reporter-show-killed \
+              --reporters IDE --reporters Elements \
+              --report-dir "$RUNNER_TEMP/elements" --report-name "mull-$i" \
+              "$t" 2>&1 | tee -a "$RUNNER_TEMP/mull.log" || true
             echo "::endgroup::"
           done
           cp "$RUNNER_TEMP/mull.log" mull.log
@@ -492,6 +502,75 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The survivors as a page: each source file with its mutants inline,
+      # filterable by status, from Stryker's mutation-testing-elements
+      # (https://stryker-mutator.io). Mull's own HTML (`mull-N.html`) loads
+      # the JSON beside it and the script from unpkg, so it is blank when
+      # opened from disk; this page inlines both, as Stryker's own HTML
+      # reporter does, and opens offline. The binaries' reports are merged
+      # into one, a mutant two binaries share counting as killed if either
+      # killed it, and the paths made repository-relative. The script is
+      # fetched from npm at a pinned version and checked against its hash.
+      # A report only: if npm is unreachable the job still passes.
+      - name: Build the HTML report
+        id: elements
+        continue-on-error: true
+        env:
+          MTE_VERSION: 3.9.0
+          MTE_SHA256: e4c3a603e57a827d680ec37261d069a4357cdf006e42b00c25587e1078ed016b
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          reports=("$RUNNER_TEMP"/elements/mull-*.json)
+          if [ ${#reports[@]} -eq 0 ]; then
+            echo "::warning::Mull wrote no Elements report, so there is no HTML report"
+            exit 0
+          fi
+          jq -s --arg root "$GITHUB_WORKSPACE/" '
+            (.[0] | del(.mutationScore)) + {files: (
+              [.[] | .files | to_entries[]]
+              | group_by(.key)
+              | map({key: (.[0].key | ltrimstr($root)),
+                     value: (.[0].value + {mutants: (
+                       [.[].value.mutants[]] | group_by(.id)
+                       | map((map(select(.status == "Killed"))[0]) // .[0]))})})
+              | from_entries)}' "${reports[@]}" > mutation-report.json
+
+          tgz="$RUNNER_TEMP/mte.tgz"
+          curl -fsSL --retry 3 -o "$tgz" \
+            "https://registry.npmjs.org/mutation-testing-elements/-/mutation-testing-elements-${MTE_VERSION}.tgz"
+          echo "${MTE_SHA256}  $tgz" | sha256sum -c --quiet -
+          tar -xzf "$tgz" -C "$RUNNER_TEMP" package/dist/mutation-test-elements.js
+
+          # `<` only occurs inside JSON strings, where \u003c is the same
+          # character, so the source text cannot close the script element.
+          {
+            printf '%s\n' '<!DOCTYPE html>' '<html lang="en">' '<head>' '<meta charset="utf-8">' \
+              "<title>Mutation testing: ${GITHUB_REPOSITORY:-}</title>" '<script>'
+            cat "$RUNNER_TEMP/package/dist/mutation-test-elements.js"
+            printf '%s\n' '</script>' '</head>' '<body>' \
+              '<mutation-test-report-app title-postfix="Mull"></mutation-test-report-app>' \
+              '<script>' "const app = document.querySelector('mutation-test-report-app');"
+            printf 'app.report = '
+            sed 's/</\\u003c/g' mutation-report.json
+            printf '%s\n' ';' \
+              'function theme() { document.body.style.backgroundColor = app.themeBackgroundColor; }' \
+              "app.addEventListener('theme-changed', theme); theme();" '</script>' '</body>' '</html>'
+          } > mutation-report.html
+
+          read -r files total survived other < <(jq -r '
+            [.files[].mutants[]] as $m
+            | "\(.files | length) \($m | length) \([$m[] | select(.status == "Survived")] | length) \([$m[] | select(.status != "Survived" and .status != "Killed")] | length)"
+            ' mutation-report.json)
+          noun=files
+          if [ "$files" -eq 1 ]; then noun=file; fi
+          extra=""
+          if [ "$other" -gt 0 ]; then extra=", $other timed out, crashed or not covered"; fi
+          {
+            echo
+            echo "**HTML report:** $total mutants in $files $noun, $survived survived$extra. Download the \`mutation-report.html\` artifact and open it in a browser: each file's source with its mutants inline."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
@@ -502,5 +581,18 @@ jobs:
             mull.log
             survivors.txt
             killed.txt
+            mutation-report.json
+            mutation-report.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # The page again, unzipped, so it downloads as a page that opens
+      # directly. An unarchived artifact is one file and takes its name.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        if: always() && steps.elements.outcome == 'success' && hashFiles('mutation-report.html') != ''
+        with:
+          path: mutation-report.html
+          archive: false
           if-no-files-found: ignore
           retention-days: 7
