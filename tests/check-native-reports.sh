@@ -86,7 +86,7 @@ PY
   want "$d/elements.txt" '^src/lib.c:5 cxx_gt_to_ge Survived$' "mutation: the JSON has line 5's survivor, path repository-relative"
   want "$d/elements.txt" '^src/lib.c:7 cxx_gt_to_ge Killed$' "mutation: the JSON has line 7's killed mutant"
   want "$d/mutation-report.html" '<mutation-test-report-app' "mutation: the page carries the report element"
-  want "$d/mutation-report.html" '"status":"Survived"' "mutation: the page embeds the report"
+  want "$d/mutation-report.html" '"status": *"Survived"' "mutation: the page embeds the report"
   if grep -q 'unpkg.com\|src="[^"]*\.json"' "$d/mutation-report.html"; then
     echo "FAIL mutation: the page loads something from outside itself"; failed=1
   else echo "ok   mutation: the page is self-contained"; fi

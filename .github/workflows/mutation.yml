@@ -527,7 +527,7 @@ jobs:
             echo "::warning::Mull wrote no Elements report, so there is no HTML report"
             exit 0
           fi
-          jq -s --arg root "$GITHUB_WORKSPACE/" '
+          jq -cs --arg root "$GITHUB_WORKSPACE/" '
             (.[0] | del(.mutationScore)) + {files: (
               [.[] | .files | to_entries[]]
               | group_by(.key)
