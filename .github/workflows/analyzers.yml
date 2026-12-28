@@ -490,15 +490,51 @@ jobs:
           esac
           gcc --version | head -1
 
+      # A package in both a hard field and Suggests, and not on CRAN: with
+      # `dependencies = NA`, pak drops the `Remotes` entry with the Suggests
+      # and fails with "Can't find package called zuarrow" (zucsv, whose
+      # tests use the package it links). So pak is given a copy of
+      # DESCRIPTION whose Suggests leave out what a hard field already asks
+      # for. The set installed is the same, and without such an overlap
+      # pak reads the checkout, as before.
+      - name: Find where pak reads the hard dependencies
+        id: hard-deps
+        if: steps.probe.outputs.skip == 'false'
+        shell: Rscript {0}
+        run: |
+          d <- read.dcf("DESCRIPTION")
+          entries <- function(fields) {
+            x <- d[1, intersect(fields, colnames(d))]
+            x <- trimws(unlist(strsplit(x[!is.na(x)], ",")))
+            x[nzchar(x)]
+          }
+          name <- function(x) trimws(sub("[(].*", "", x))
+          sug <- entries("Suggests")
+          both <- name(sug) %in% name(entries(c("Depends", "Imports", "LinkingTo")))
+          root <- "."
+          if (any(both) && "Remotes" %in% colnames(d)) {
+            root <- file.path(Sys.getenv("RUNNER_TEMP"), "hard-deps")
+            dir.create(root, showWarnings = FALSE)
+            d <- if (all(both)) d[, colnames(d) != "Suggests", drop = FALSE] else {
+              d[1, "Suggests"] <- paste(sug[!both], collapse = ", ")
+              d
+            }
+            write.dcf(d, file.path(root, "DESCRIPTION"))
+            cat("Hard dependencies also in Suggests:", name(sug[both]), "\n")
+          }
+          cat("root=", root, "\n", sep = "", file = Sys.getenv("GITHUB_OUTPUT"), append = TRUE)
+
       # Hard dependencies only. This job compiles the package and reads the
       # warnings; it never runs the tests, so Suggests buy nothing and a
       # Suggests that fails to build would fail the job for no reason. What
       # is needed is LinkingTo headers, and dependencies = NA covers those.
       - name: Install hard dependencies
         if: steps.probe.outputs.skip == 'false'
+        env:
+          ROOT: ${{ steps.hard-deps.outputs.root }}
         run: |
           set -eu
-          Rscript -e 'pak::local_install_deps(".", dependencies = NA, upgrade = FALSE)'
+          Rscript -e 'pak::local_install_deps(Sys.getenv("ROOT"), dependencies = NA, upgrade = FALSE)'
 
       # `+=` against whatever user Makevars the image already uses, never
       # R_MAKEVARS_USER pointed somewhere new: that variable replaces the

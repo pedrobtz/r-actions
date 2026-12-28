@@ -162,6 +162,25 @@ jobs:
           /tmp/pkgdown/bin/pip install --quiet pyyaml
           PATH="/tmp/pkgdown/bin:$PATH" bash tests/check-pkgdown-cleanup.sh
 
+  hard-deps:
+    name: hard dependencies resolve when one is also suggested
+    # zucsv links zuarrow, which is not on CRAN, and suggests it for its
+    # tests. pak then ignored `Remotes`, and `nosuggests` failed before the
+    # package was built.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: release
+      - name: Run the step on DESCRIPTION files with and without the overlap
+        run: |
+          python3 -m venv /tmp/hard-deps
+          /tmp/hard-deps/bin/pip install --quiet pyyaml
+          PATH="/tmp/hard-deps/bin:$PATH" bash tests/check-hard-deps.sh
+
   toolchain:
     name: the runners' toolchain record survives Windows R 4.1's Rscript
     # Before R 4.2, Rscript on Windows cuts an -e argument holding double
