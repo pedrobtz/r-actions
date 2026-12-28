@@ -67,7 +67,7 @@ choose() {   # $1: case directory with mull.log; extra env as further arguments
 if has select || has review; then
   d="$work/select"; mkdir -p "$d/src"
   cp "$fx/c/lib-head.c" "$d/src/lib.c"
-  sed "s#@WS@#$d#" "$fx/mull.log" > "$d/mull.log"
+  sed "s#@WS@#$d#" "$fx/mull-report.txt" > "$d/mull.log"
   echo 42 > "$d/mull.seconds"
   choose "$d"
   j="$d/mull-mutants.json"
@@ -94,7 +94,7 @@ if has select || has review; then
   # The next push adds the test at 1: every mutant of line 10 is now killed,
   # and the line shows its first mutant by priority, the one that survived.
   d2="$work/select-2"; mkdir -p "$d2"; cp -R "$d/src" "$d/mull.seconds" "$d2/"
-  sed "s#@WS@#$d2#; s/Survived: Replaced >= with >/Killed: Replaced >= with >/" "$fx/mull.log" > "$d2/mull.log"
+  sed "s#@WS@#$d2#; s/Survived: Replaced >= with >/Killed: Replaced >= with >/" "$fx/mull-report.txt" > "$d2/mull.log"
   choose "$d2"
   check "$d2/mull-mutants.json" 'd["mutants"][0]["operator"] == "cxx_ge_to_gt" and d["mutants"][0]["status"] == "killed"' \
     "select: a line whose mutants are all killed shows its first by priority"
@@ -105,7 +105,7 @@ if has select || has review; then
   check "$d3/mull-mutants.json" 'd["mutants"] == [] and "mull-runner failed" in d["error"]' \
     "select: a failed run is an error in the result, not a failed step"
 
-  d4="$work/select-4"; mkdir -p "$d4"; cp -R "$d/src" "$d4/"; sed "s#@WS@#$d4#" "$fx/mull.log" > "$d4/mull.log"
+  d4="$work/select-4"; mkdir -p "$d4"; cp -R "$d/src" "$d4/"; sed "s#@WS@#$d4#" "$fx/mull-report.txt" > "$d4/mull.log"
   choose "$d4" ARID=''
   check "$d4/mull-mutants.json" 'd["arid"] == [] and [m["line"] for m in d["mutants"]] == [10, 16, 17, 22, 27, 28]' \
     "select: an empty arid list skips nothing"
