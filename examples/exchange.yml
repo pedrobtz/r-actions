@@ -1,0 +1,28 @@
+# Files written on each system and R version, read on every other: copy this to
+# .github/workflows/exchange.yaml and write tools/exchange.R.
+on:
+  # No `push:`. A pull request already checks its merge with main, so the
+  # push after merge would check the same tree again, in every package at
+  # once. Main is checked by the schedule below, which skips a commit it has
+  # already checked (README, "Pushes to main").
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 3"
+
+name: exchange
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  exchange:
+    uses: pedrobtz/r-actions/.github/workflows/exchange.yml@v1
+    with:
+      # Windows and an old R on a pull request; macOS and R release too on the
+      # schedule, a manual run and a `full-ci` pull request.
+      profile: auto

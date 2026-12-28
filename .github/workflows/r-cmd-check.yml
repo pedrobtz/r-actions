@@ -453,6 +453,31 @@ on:
         type: string
         required: false
         default: ""
+      fail-on-skips:
+        description: >
+          Fail the job when the testthat suite skipped a test for a reason
+          that is not in `allowed-skips`. For the `runners`, `containers` and
+          `nold` jobs; `nosuggests` skips on purpose.
+
+          A skipped test is green, so a package missing from one leg, or a
+          condition gone wrong, can switch off part of the suite without
+          anyone noticing. Needs testthat's own check output (`test_check()`
+          with the default reporter); a suite whose output has no test count
+          fails, because nothing would have been checked.
+        type: boolean
+        required: false
+        default: false
+      allowed-skips:
+        description: >
+          Skip reasons that are expected, for `fail-on-skips`: one per line,
+          matched against the reason in testthat's "Skipped tests" list as an
+          extended regular expression anchored at both ends. Blank lines and
+          #-comments are ignored. `On CRAN` is the reason `skip_on_cran()`
+          gives, and the containers do not set NOT_CRAN: list it, or set
+          `NOT_CRAN=true` in `env` to run those tests there too.
+        type: string
+        required: false
+        default: ""
 
 name: R-CMD-check
 
@@ -981,6 +1006,81 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
+      # A skipped test is green in the check, so this reads the counts and the
+      # reasons testthat printed. tests/check-skips.sh runs this script on
+      # output testthat really wrote.
+      - name: Fail on any unexpected skipped test
+        if: inputs.fail-on-skips
+        shell: bash
+        env:
+          ALLOWED: ${{ inputs.allowed-skips }}
+        run: |
+          set -eu
+
+          # tests/, or tests_x64/ and tests_i386/ where R checks two
+          # architectures. Each file is the output of one tests/*.R.
+          found=0 skipped=0 list=$(mktemp)
+          for out in check/*.Rcheck/tests*/*.Rout; do
+            grep -q '^\[ FAIL [0-9]* | WARN [0-9]* | SKIP [0-9]* | PASS [0-9]* \]' "$out" 2>/dev/null || continue
+            found=1
+            # One line per reason: "<count><TAB><reason>". testthat wraps an
+            # entry at the console width, with two spaces before the rest, and
+            # its bullet is "*" in a C locale.
+            awk '
+              function flush(  n) {
+                if (entry == "") return
+                if (match(entry, / \([0-9]+\):( |$)/)) {
+                  n = substr(entry, RSTART + 2) + 0
+                  print n "\t" substr(entry, 1, RSTART - 1)
+                }
+                entry = ""
+              }
+              { sub(/\r$/, "") }
+              /^(══|==) / { flush(); on = ($0 ~ /^(══|==) Skipped tests/); next }
+              /^\[ FAIL / { flush(); on = 0; next }
+              on && /^(•|\*) / { flush(); entry = $0; sub(/^(•|\*) /, "", entry); next }
+              on && /^  / { sub(/^ +/, ""); entry = entry " " $0 }
+              END { flush() }
+            ' "$out" >> "$list"
+            # The count is printed before and after the list: once per suite.
+            n=$(tr -d '\r' < "$out" | awk '
+              /^\[ FAIL [0-9]+ .*\]$/ { last = $9 }
+              /^> / { sum += last; last = 0 }
+              END { print sum + last }')
+            skipped=$((skipped + n))
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::fail-on-skips: no testthat count in check/*.Rcheck/tests/*.Rout, so nothing says whether tests were skipped"
+            exit 1
+          fi
+          listed=$(awk -F '\t' '{ n += $1 } END { print n + 0 }' "$list")
+          if [ "$listed" != "$skipped" ]; then
+            echo "::error::fail-on-skips: testthat counted $skipped skipped tests and gave reasons for $listed"
+            exit 1
+          fi
+          if [ "$skipped" = 0 ]; then
+            echo "No test was skipped."
+            exit 0
+          fi
+          echo "--- skipped tests, by reason ---"
+          cat "$list"
+
+          pattern=$(printf '%s\n' "$ALLOWED" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | grep -v '^#' | grep -v '^$' \
+            | paste -sd '|' - || true)
+          if [ -n "$pattern" ]; then
+            unexpected=$(grep -Ev "^[0-9]+"$'\t'"(${pattern})$" "$list" || true)
+          else
+            unexpected=$(cat "$list")
+          fi
+          if [ -n "$unexpected" ]; then
+            echo "::error::Tests were skipped for reasons not in allowed-skips"
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+          echo "Every skip is in the allow-list."
+
   containers:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && ((needs.changes.outputs.profile == 'quick' && inputs.quick-containers || inputs.containers) != '[]') }}
@@ -1217,6 +1317,81 @@ jobs:
           fi
 
           echo "No warnings outside the allow-list."
+
+      # A skipped test is green in the check, so this reads the counts and the
+      # reasons testthat printed. tests/check-skips.sh runs this script on
+      # output testthat really wrote.
+      - name: Fail on any unexpected skipped test
+        if: inputs.fail-on-skips
+        shell: bash
+        env:
+          ALLOWED: ${{ inputs.allowed-skips }}
+        run: |
+          set -eu
+
+          # tests/, or tests_x64/ and tests_i386/ where R checks two
+          # architectures. Each file is the output of one tests/*.R.
+          found=0 skipped=0 list=$(mktemp)
+          for out in check/*.Rcheck/tests*/*.Rout; do
+            grep -q '^\[ FAIL [0-9]* | WARN [0-9]* | SKIP [0-9]* | PASS [0-9]* \]' "$out" 2>/dev/null || continue
+            found=1
+            # One line per reason: "<count><TAB><reason>". testthat wraps an
+            # entry at the console width, with two spaces before the rest, and
+            # its bullet is "*" in a C locale.
+            awk '
+              function flush(  n) {
+                if (entry == "") return
+                if (match(entry, / \([0-9]+\):( |$)/)) {
+                  n = substr(entry, RSTART + 2) + 0
+                  print n "\t" substr(entry, 1, RSTART - 1)
+                }
+                entry = ""
+              }
+              { sub(/\r$/, "") }
+              /^(══|==) / { flush(); on = ($0 ~ /^(══|==) Skipped tests/); next }
+              /^\[ FAIL / { flush(); on = 0; next }
+              on && /^(•|\*) / { flush(); entry = $0; sub(/^(•|\*) /, "", entry); next }
+              on && /^  / { sub(/^ +/, ""); entry = entry " " $0 }
+              END { flush() }
+            ' "$out" >> "$list"
+            # The count is printed before and after the list: once per suite.
+            n=$(tr -d '\r' < "$out" | awk '
+              /^\[ FAIL [0-9]+ .*\]$/ { last = $9 }
+              /^> / { sum += last; last = 0 }
+              END { print sum + last }')
+            skipped=$((skipped + n))
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::fail-on-skips: no testthat count in check/*.Rcheck/tests/*.Rout, so nothing says whether tests were skipped"
+            exit 1
+          fi
+          listed=$(awk -F '\t' '{ n += $1 } END { print n + 0 }' "$list")
+          if [ "$listed" != "$skipped" ]; then
+            echo "::error::fail-on-skips: testthat counted $skipped skipped tests and gave reasons for $listed"
+            exit 1
+          fi
+          if [ "$skipped" = 0 ]; then
+            echo "No test was skipped."
+            exit 0
+          fi
+          echo "--- skipped tests, by reason ---"
+          cat "$list"
+
+          pattern=$(printf '%s\n' "$ALLOWED" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | grep -v '^#' | grep -v '^$' \
+            | paste -sd '|' - || true)
+          if [ -n "$pattern" ]; then
+            unexpected=$(grep -Ev "^[0-9]+"$'\t'"(${pattern})$" "$list" || true)
+          else
+            unexpected=$(cat "$list")
+          fi
+          if [ -n "$unexpected" ]; then
+            echo "::error::Tests were skipped for reasons not in allowed-skips"
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+          echo "Every skip is in the allow-list."
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
@@ -1664,6 +1839,81 @@ jobs:
           fi
 
           echo "No warnings outside the allow-list."
+
+      # A skipped test is green in the check, so this reads the counts and the
+      # reasons testthat printed. tests/check-skips.sh runs this script on
+      # output testthat really wrote.
+      - name: Fail on any unexpected skipped test
+        if: inputs.fail-on-skips
+        shell: bash
+        env:
+          ALLOWED: ${{ inputs.allowed-skips }}
+        run: |
+          set -eu
+
+          # tests/, or tests_x64/ and tests_i386/ where R checks two
+          # architectures. Each file is the output of one tests/*.R.
+          found=0 skipped=0 list=$(mktemp)
+          for out in check/*.Rcheck/tests*/*.Rout; do
+            grep -q '^\[ FAIL [0-9]* | WARN [0-9]* | SKIP [0-9]* | PASS [0-9]* \]' "$out" 2>/dev/null || continue
+            found=1
+            # One line per reason: "<count><TAB><reason>". testthat wraps an
+            # entry at the console width, with two spaces before the rest, and
+            # its bullet is "*" in a C locale.
+            awk '
+              function flush(  n) {
+                if (entry == "") return
+                if (match(entry, / \([0-9]+\):( |$)/)) {
+                  n = substr(entry, RSTART + 2) + 0
+                  print n "\t" substr(entry, 1, RSTART - 1)
+                }
+                entry = ""
+              }
+              { sub(/\r$/, "") }
+              /^(══|==) / { flush(); on = ($0 ~ /^(══|==) Skipped tests/); next }
+              /^\[ FAIL / { flush(); on = 0; next }
+              on && /^(•|\*) / { flush(); entry = $0; sub(/^(•|\*) /, "", entry); next }
+              on && /^  / { sub(/^ +/, ""); entry = entry " " $0 }
+              END { flush() }
+            ' "$out" >> "$list"
+            # The count is printed before and after the list: once per suite.
+            n=$(tr -d '\r' < "$out" | awk '
+              /^\[ FAIL [0-9]+ .*\]$/ { last = $9 }
+              /^> / { sum += last; last = 0 }
+              END { print sum + last }')
+            skipped=$((skipped + n))
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::fail-on-skips: no testthat count in check/*.Rcheck/tests/*.Rout, so nothing says whether tests were skipped"
+            exit 1
+          fi
+          listed=$(awk -F '\t' '{ n += $1 } END { print n + 0 }' "$list")
+          if [ "$listed" != "$skipped" ]; then
+            echo "::error::fail-on-skips: testthat counted $skipped skipped tests and gave reasons for $listed"
+            exit 1
+          fi
+          if [ "$skipped" = 0 ]; then
+            echo "No test was skipped."
+            exit 0
+          fi
+          echo "--- skipped tests, by reason ---"
+          cat "$list"
+
+          pattern=$(printf '%s\n' "$ALLOWED" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | grep -v '^#' | grep -v '^$' \
+            | paste -sd '|' - || true)
+          if [ -n "$pattern" ]; then
+            unexpected=$(grep -Ev "^[0-9]+"$'\t'"(${pattern})$" "$list" || true)
+          else
+            unexpected=$(cat "$list")
+          fi
+          if [ -n "$unexpected" ]; then
+            echo "::error::Tests were skipped for reasons not in allowed-skips"
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+          echo "Every skip is in the allow-list."
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.

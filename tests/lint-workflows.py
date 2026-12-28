@@ -31,7 +31,7 @@ WRITERS = {
 # anyway. A new reusable workflow must be put in one or the other.
 GATED = {
     "alloc-failure.yml", "analyzers.yml", "arch.yml", "changes.yml", "cran-special.yml",
-    "fuzz.yml", "gctorture.yml", "lto.yml", "mutation.yml", "platforms.yml", "r-cmd-check.yml", "rchk.yml",
+    "exchange.yml", "fuzz.yml", "gctorture.yml", "lto.yml", "mutation.yml", "platforms.yml", "r-cmd-check.yml", "rchk.yml",
     "sanitizers.yml", "threadcheck.yml", "valgrind.yml",
 }
 UNGATED = {
@@ -211,8 +211,9 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
             if whole and "always()" in str(step.get("if", "")):
                 fail(name, f"job `{job}` uploads a whole check directory, "
                            f"`{with_.get('name')}`, on `always()`; use `failure()`")
-            # No job downloads an artifact: each is a diagnostic for a person
-            # to read. When the storage quota is full the upload fails, and
+            # An artifact is a diagnostic for a person to read. (The one
+            # exception is exchange.yml, whose second job reads the first's
+            # and fails by name on one that did not arrive.) When the storage quota is full the upload fails, and
             # on 2026-11-15 nine of pedrobtz/zumir#51's checks went red that
             # way, every check itself having passed. The job's verdict is
             # the check's; the upload's own error stays as an annotation.
