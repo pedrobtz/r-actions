@@ -111,6 +111,15 @@ jobs:
   # separate job: covr executes arbitrary package code by design, and it has
   # no reason to do it while holding a token that can push to main.
   coverage:
+    # Not in a private repository, which pays for its minutes, unless asked
+    # for: the same rule as the docs-only gate's (README, "Private
+    # repositories"), here without a runner. `badge` needs this job, so it is
+    # skipped with it.
+    if: >-
+      !github.event.repository.private
+      || vars.R_ACTIONS_PRIVATE_CI == 'full'
+      || github.event_name == 'workflow_dispatch'
+      || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
@@ -428,7 +437,12 @@ jobs:
   # modules the package never calls and cannot drop from the tarball. This
   # number wants reading, not defending.
   native:
-    if: inputs.native
+    if: >-
+      inputs.native
+      && (!github.event.repository.private
+        || vars.R_ACTIONS_PRIVATE_CI == 'full'
+        || github.event_name == 'workflow_dispatch'
+        || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
 

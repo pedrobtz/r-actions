@@ -177,6 +177,8 @@ jobs:
           WORKFLOW_REF: ${{ github.workflow_ref }}
           BRANCH: ${{ github.ref_name }}
           HEAD_SHA: ${{ github.sha }}
+          PRIVATE: ${{ github.event.repository.private }}
+          PRIVATE_CI: ${{ vars.R_ACTIONS_PRIVATE_CI }}
           # R_ACTIONS_WORKFLOW (the name in `skip-ci:<name>`) and
           # R_ACTIONS_PROFILE (the `profile` input, where there is one) come
           # from the workflow-level `env`, so that this job stays identical
@@ -196,7 +198,22 @@ jobs:
           # (R_ACTIONS_SKIP_R_ONLY, from its `skip-r-only` input); to every
           # other workflow the same change is `code`.
           docs_only=false scope=code profile=full
-          trap '{ echo "docs-only=$docs_only"; echo "scope=$scope"; echo "profile=$profile"; } >> "$GITHUB_OUTPUT"' EXIT
+          private=false
+          # On the way out, so that it sees whatever the rules below decided:
+          # a run they skip stays skipped, and one they leave as `code` comes
+          # down to the one quick R CMD check of a metadata change.
+          finish() {
+            if [ "$private" = true ]; then
+              profile=quick
+              if [ "$docs_only" = false ]; then
+                docs_only=true scope=metadata
+                echo "Private repository: r-cmd-check runs its quick runner legs, and every other gated job is skipped. A manual run or the \`full-ci\` label runs everything; so does the repository variable R_ACTIONS_PRIVATE_CI set to \`full\`." \
+                  | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+            { echo "docs-only=$docs_only"; echo "scope=$scope"; echo "profile=$profile"; } >> "$GITHUB_OUTPUT"
+          }
+          trap finish EXIT
 
           is_pr=false
           case "$EVENT" in pull_request|pull_request_target) is_pr=true ;; esac
@@ -205,6 +222,19 @@ jobs:
             labels=$(jq -r '.[]?' <<<"$LABELS" 2>/dev/null || true)
           fi
           has_label() { grep -qxF -- "$1" <<<"$labels"; }
+
+          # A private repository pays for its minutes, from one monthly
+          # allowance the whole account shares, and once that is spent every
+          # private repository is refused runners. Measured: a full round of
+          # one package's checks took about 165 minutes, so eighteen rounds
+          # spend the 3,000 of GitHub Pro. A public repository runs free. So
+          # a private one gets the quick check unless someone asks for more.
+          # If the event does not say which it is, the API does; no answer
+          # counts as public, which runs everything as before.
+          if [ "${PRIVATE_CI:-}" != full ] && [ "$EVENT" != workflow_dispatch ] && ! has_label full-ci; then
+            private=${PRIVATE:-}
+            [ -n "$private" ] || private=$(gh api "repos/$REPO" --jq .private 2>/dev/null) || private=false
+          fi
 
           # `auto` is quick by default. A manual dispatch, a schedule and the
           # `full-ci` label on a pull request make it full; a push to main
