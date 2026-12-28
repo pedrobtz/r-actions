@@ -147,6 +147,27 @@ jobs:
           /tmp/allowed-warnings/bin/pip install --quiet pyyaml
           PATH="/tmp/allowed-warnings/bin:$PATH" bash tests/check-allowed-warnings.sh
 
+  skips:
+    name: fail-on-skips reads testthat's own output, and is never green on nothing
+    # A gate that misreads the list would pass a suite that skipped itself.
+    # The output comes from R CMD check on a package written here, in a UTF-8
+    # and in a C locale, so a new testthat that prints it differently fails.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          use-public-rspm: true
+      - name: Install testthat
+        run: Rscript -e 'install.packages("testthat")'
+      - name: Check the wiring and run the gate
+        run: |
+          python3 -m venv /tmp/skips
+          /tmp/skips/bin/pip install --quiet pyyaml
+          PATH="/tmp/skips/bin:$PATH" bash tests/check-skips.sh
+
   exchange-script:
     name: exchange fails on a missing leg, an empty one and a bad file
     # A leg that is not read is a green check that compared less than it says.

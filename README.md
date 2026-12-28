@@ -201,6 +201,8 @@ Optional inputs:
       rust-workspace: src/rust                         # default; ignored unless rust
       allowed-warnings: |                              # default empty; see below
         Rust compilation
+      fail-on-skips: false                             # default; see below
+      allowed-skips: ""                                # default; see below
       profile: full                                    # default; see Usage
       quick-runners: '[{"os": "ubuntu-latest", "r": "release"}]'  # default
       quick-containers: '["clang23"]'                  # default
@@ -379,6 +381,35 @@ evidence of staleness.
 and take the same input, with the same matching and the same gate. A warning
 excused here fails those jobs unless it is listed there too, so give each
 caller the same list.
+
+#### `fail-on-skips` — a skipped test is not a passed one
+
+`R CMD check` is green however many tests were skipped. A suggested package
+that failed to install on one leg, or a condition gone wrong, switches off
+part of the suite there and nothing says so. With `fail-on-skips`, a step
+after the check reads the count and the reasons testthat printed, and fails on
+any reason that is not listed:
+
+```yaml
+    with:
+      fail-on-skips: true
+      allowed-skips: |
+        On (Windows|Mac|Linux)
+        On CRAN
+```
+
+One reason per line, matched whole, as an extended regular expression.
+A listed reason that does not occur does not fail the job, as with
+`allowed-warnings`. The log lists every reason with its count.
+
+It covers the `runners`, `containers` and `nold` jobs. `nosuggests` is left
+out, because skipping is what it is there to see. It needs `test_check()` with
+its default reporter; output without testthat's count fails the job.
+
+**The containers skip what `skip_on_cran()` guards.** `setup-r` sets
+`NOT_CRAN=true` on the runners, and nothing does in the images, so those tests
+run on some legs and not on others. Set `NOT_CRAN=true` in `env` to run them
+everywhere, or list `On CRAN` to accept it.
 
 ### `coverage.yml` — Test coverage
 
