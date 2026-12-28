@@ -268,12 +268,20 @@ fedora-gcc reported. Set it to `""` to take the image as it ships.
 
 #### `pre-install` — a heavy Suggests with no R-devel binary
 
-Every R-devel leg (the containers, `nold`, the UBSan legs and the ASan
-containers) installs the Suggests from source, because no repository these
-jobs use carries R-devel binaries for Linux. For most packages that costs
-minutes. For a few it does not fit at all: duckdb took 45 minutes on
-`clang23` and ran `ubsan (gcc)` out of its 60, in zuarrow's first run with
-it in Suggests.
+A dependency with no binary for the job's R is built from source. For most
+packages that costs seconds or minutes. For a few it does not fit at all:
+duckdb took 45 minutes on `clang23` and ran `ubsan (gcc)` out of its 60, in
+zuarrow's first run with it in Suggests.
+
+Where a job looks for binaries decides whether it needs help:
+
+| Jobs | R-devel binaries |
+| --- | --- |
+| `containers`, `nold`, the ASan containers | [r-hub/repos](https://github.com/r-hub/repos), a few hundred common packages, duckdb among them. `clang23` and `clang-asan` have a repository of their own, built against libc++, since 2026-10-19 |
+| the UBSan legs, an R-devel row in `runners` | not r-hub's; assume none |
+
+r-hub's repositories follow CRAN closely. A version they have not built yet, or
+a package they do not carry, is built from source there too.
 
 `pre-install` is a shell command run just before each of those jobs
 installs the package's dependencies, so a caller can put in a binary first.
@@ -281,13 +289,14 @@ pak keeps an installed package that satisfies `DESCRIPTION` (`upgrade =
 FALSE`), and the install that follows leaves it alone.
 [cran.r-universe.dev](https://docs.r-universe.dev/install/binaries.html)
 builds Linux binaries of CRAN's releases for R-release and R-devel, on the
-distro the r-hub images use (`ubuntu:26.04`, "resolute") and on the runners'
-`noble`:
+runners' `noble` among others:
 
 ```r
 # tools/ci-binaries.R
 if (R.version$status != "Under development (unstable)" ||
     Sys.info()[["sysname"]] != "Linux") quit(save = "no")
+# An r-hub image has a repository of its own, built for its C++ library.
+if (any(grepl("r-hub/repos", getOption("repos"), fixed = TRUE))) quit(save = "no")
 os <- readLines("/etc/os-release")
 codename <- sub(".*=", "", grep("^VERSION_CODENAME=", os, value = TRUE))
 rv <- paste(R.version$major, sub("[.].*", "", R.version$minor), sep = ".")
@@ -296,9 +305,10 @@ repo <- sprintf("https://cran.r-universe.dev/bin/linux/%s-%s/%s/",
 install.packages("duckdb", repos = repo)
 ```
 
-The command decides which legs it applies to; a leg it does nothing for,
-such as `gcc-asan` on Fedora, falls through to the ordinary install. It does
-not run in `nosuggests`, which exists to check without the Suggests.
+The command decides which legs it applies to, and a leg it does nothing for
+falls through to the ordinary install. For a package r-hub does not carry, leave
+out the second `quit()`. It does not run in `nosuggests`, which exists to check
+without the Suggests.
 
 #### `rust: true` — R packages wrapping a Rust crate
 

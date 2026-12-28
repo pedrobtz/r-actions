@@ -23,8 +23,9 @@ on:
           installs the package's dependencies: in the UBSan legs and the ASan
           containers. It is for what the dependency step would otherwise build
           from source and cannot build in time: a heavy Suggests with no
-          binary for R-devel, such as duckdb, taken as a binary from
-          r-universe. pak keeps an installed package that
+          binary for R-devel, such as duckdb in the UBSan legs, taken as a
+          binary from r-universe. The ASan containers get R-devel binaries from
+          r-hub's repositories; see "pre-install" in the README. pak keeps an installed package that
           satisfies DESCRIPTION, so the later install leaves it alone.
           Typically `Rscript tools/ci-binaries.R`. The command decides for
           itself which jobs it applies to (by R version, OS or distro), and a
