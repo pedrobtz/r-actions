@@ -1,0 +1,55 @@
+on:
+  # Pull requests only: the whole-package run stays in mutation.yml's own
+  # weekly caller. `labeled`/`unlabeled` so that adding or removing a CI
+  # label reruns it.
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+name: mutation-pr
+
+permissions:
+  contents: read
+
+# A new push cancels the run it supersedes; its review is never posted.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# Mutates the lines the pull request changes, at most one mutant each, and
+# posts every survivor as a review comment on its line. Reported, never
+# gated: no job here fails on what survives. Drop `c` for a package without
+# C tests that Mull can run, or `r` for one with no R code.
+jobs:
+  c:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
+      || !(contains(github.event.pull_request.labels.*.name, 'ci:docs')
+        || contains(github.event.pull_request.labels.*.name, 'ci:minimal')
+        || contains(github.event.pull_request.labels.*.name, 'skip-ci:mutation'))
+    uses: pedrobtz/r-actions/.github/workflows/mutation.yml@v1
+    with:
+      changed-lines-only: true
+      # The weekly caller's build, tests and include, unchanged.
+      build: make -C ctest zuh_ctest CC="$MULL_CC"
+      tests: ctest/zuh_ctest
+
+  r:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
+      || !(contains(github.event.pull_request.labels.*.name, 'ci:docs')
+        || contains(github.event.pull_request.labels.*.name, 'ci:minimal')
+        || contains(github.event.pull_request.labels.*.name, 'skip-ci:r-mutation'))
+    uses: pedrobtz/r-actions/.github/workflows/r-mutation.yml@v1
+
+  # The one job with a write token, and it runs none of the package's code:
+  # it reads the two jobs' results and writes one review. A pull request from
+  # a fork gets a read-only token whatever is asked for here, so there the
+  # survivors go to the job summary only.
+  review:
+    needs: [c, r]
+    if: ${{ !cancelled() && (needs.c.outputs.mutants != '' || needs.r.outputs.mutants != '') }}
+    permissions:
+      pull-requests: write
+    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@v1
+    with:
+      results: ${{ toJSON(needs.*.outputs.mutants) }}

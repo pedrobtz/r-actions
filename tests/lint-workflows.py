@@ -20,6 +20,7 @@ WRITERS = {
     "cran-accepted.yml": {"contents": "write", "pull-requests": "write", "issues": "write"},
     "cran-checks.yml": {"issues": "write"},
     "cran-release.yml": {"contents": "write", "pull-requests": "write"},
+    "mutation-review.yml": {"pull-requests": "write"},
     "pkgdown.yml": {"contents": "write"},
     "release.yml": {"contents": "write"},
     "report.yml": {"issues": "write"},
@@ -31,7 +32,8 @@ WRITERS = {
 # anyway. A new reusable workflow must be put in one or the other.
 GATED = {
     "alloc-failure.yml", "analyzers.yml", "arch.yml", "changes.yml", "cran-special.yml",
-    "fuzz.yml", "gctorture.yml", "lto.yml", "mutation.yml", "platforms.yml", "r-cmd-check.yml", "rchk.yml",
+    "fuzz.yml", "gctorture.yml", "lto.yml", "mutation.yml", "platforms.yml", "r-cmd-check.yml",
+    "r-mutation.yml", "rchk.yml",
     "sanitizers.yml", "threadcheck.yml", "valgrind.yml",
 }
 UNGATED = {
@@ -40,6 +42,7 @@ UNGATED = {
     "cran-accepted.yml": "it runs on a schedule, where there is no diff",
     "cran-checks.yml": "it runs on a schedule, where there is no diff",
     "cran-release.yml": "it runs on a push that changes CRAN-SUBMISSION, never on a diff of code",
+    "mutation-review.yml": "it runs after the mutation jobs, on their results; those carry the gate",
     "coverage.yml": "its job summary and badge are wanted on every change",
     "pkgdown.yml": "it builds the documentation, so a documentation-only change is the one it must run on",
     "report.yml": "it runs after another job, on that job's result, not on a diff",

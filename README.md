@@ -2004,6 +2004,173 @@ gated. Some survivors are equivalent mutants that change nothing observable,
 and an allocation-failure branch survives unless the tests inject failures.
 Read the list for statements nothing checks.
 
+#### On a pull request: the lines it changed
+
+`changed-lines-only: true` runs Mull on a pull request's changed lines only,
+which makes it cheap enough to run on every push. The approach is Google's
+diff-based mutation testing (Petrović and Ivanković, "State of Mutation
+Testing at Google", ICSE-SEIP 2018). A score over a whole package is a
+number to defend. A survivor on a line someone just wrote is a test they can
+add while the change is still open.
+
+- Mull's `gitDiffRef` keeps only the mutants on lines that differ from the
+  pull request's merge base. Both the plugin and `mull-runner` apply it.
+  A pull request that changes no C line that `include` and `exclude` keep
+  stops before anything is installed.
+- With `mutators` empty, the set is Mull's default plus `cxx_logical`,
+  `cxx_calls` and `negate_mutator`. A negated condition, a removed call and
+  a replaced return value are among the changes most likely to show a
+  missing test, and on a few lines they cost little.
+- Each changed line shows one mutant: its first survivor in `priority`
+  order, or its first mutant if every one was killed. The default order puts
+  comparison-boundary moves (`>` to `>=`) first, then negated conditions,
+  reversed comparisons, removed calls and replaced return values,
+  arithmetic, and increments last. Mull 0.35.0 has no mutator that swaps
+  `&&` and `||`.
+- `arid` skips code that no test checks on purpose. Each pattern is a Python
+  regular expression, searched in the mutant's line and the lines either side
+  of it. The default skips:
+  - logging and printing (`Rprintf`, `REprintf`, `printf`, `fprintf`,
+    `puts`, ...), the call and everything in it;
+  - the arguments of R's error and warning calls (`error`, `Rf_error`,
+    `warning`, `errorcall`, ...). Removing the call itself is still
+    mutated;
+  - defensive allocation checks: `if (!p)` or `if (p == NULL)` followed by
+    an error, an `abort`, a `goto` or a `return NULL`.
+
+  Vendored code and tests are already out, through `exclude`. Pass your own
+  list to change the defaults, or an empty string to skip nothing.
+- The job never fails on what it finds. A build or Mull failure is an
+  `error` in the result, and the review says so. Its output, `mutants`, is
+  one line of JSON for [`mutation-review.yml`](#mutation-reviewyml--survivors-as-review-comments).
+
+On any other event, and with the input `false`, the workflow runs exactly as
+before. [`examples/mutation-pr.yml`](examples/mutation-pr.yml) calls it next
+to `r-mutation.yml` and the review. The weekly caller stays as it is.
+
+### `r-mutation.yml` — mutation testing of a pull request's R code
+
+The same diff-scoped mutation testing for the R code under `R/`, with
+[mutator](https://github.com/PRL-PRG/mutator). It runs on pull requests only.
+
+```yaml
+jobs:
+  r:
+    uses: pedrobtz/r-actions/.github/workflows/r-mutation.yml@v1
+```
+
+mutator was chosen over [muttest](https://github.com/jakubsob/muttest). Both
+were checked in their source, not their READMEs, in December 2026:
+
+| | mutator 0.4.0 | muttest 0.3.0 |
+| :-- | :-- | :-- |
+| Changed lines only | `changes =`, `git_changes()` | no; subset by hand |
+| Default operators | 19 of its 31 | none; the caller lists each |
+| Tests per mutant | the test blocks that cover it | the whole suite |
+| Stops at first failure | yes | no |
+| Timeouts | calibrated from the clean run | from queueing (muttest#15) |
+| Locations | top-level expression, refined | exact (treesitter) |
+| Result | an R list | Stryker JSON |
+
+On zumsgpack at 0020ee6, a local Mac with four workers, one mutant a line:
+
+| Change set | Changed lines | Mutants run | Survived | Seconds |
+| :--------- | ------------: | ----------: | -------: | ------: |
+| PR 12's lines | 40 | 15 | 5 | 185 |
+| PR 7's lines | 55 | 12 | 5 | 231 |
+| zumsgpack#103's seven gaps | 7 | 4 | 4 | 221 |
+| muttest over all of `R/` | | | | about 5,000 |
+
+About 75 of those seconds are mutator's unmutated baseline run with
+coverage, and about 85 are compiling the package. The seven lines of
+zumsgpack#103 are seven known test gaps. Three of them are in
+`R/classes.R`, which mutator cannot mutate (see the limitations below).
+One mutant per line found three of the other four. On the fourth gap's line
+it found a gap the issue had not listed: `limit <= 0` to `limit < 0`
+survives, because nothing tests a limit of 0. Every mutant on those lines
+(49 of them, 372 seconds) found all four.
+
+How a run works:
+
+1. The changed lines come from `git_changes()` against the pull request's
+   merge base, under `R/` only. Tests, `exclude` and generated files
+   (`R/RcppExports.R`, `R/cpp11.R`, `R/import-standalone-*.R`) are never
+   mutated.
+2. Every candidate mutant on those lines is located exactly, by comparing
+   its parse tree with the original's.
+3. Arid mutants are dropped:
+   - anything inside `arid-calls`: `message()`, `packageStartupMessage()`,
+     `rlang::inform()` and cli's output functions;
+   - the message text of `message-calls` (`stop()`, `warning()`,
+     `stopifnot()`, rlang's `abort()`, cli's `cli_abort()`, ...). That covers
+     its strings, its `call.` argument, and anything `paste()`,
+     `sprintf()`, `format()` or `c()` builds there. Removing the call is
+     still mutated.
+4. One mutant per line is chosen by `priority`, before any test runs. The
+   default order puts first a moved comparison boundary, a negated
+   condition, `&&` and `||` swapped, a dropped argument and a replaced
+   return value. Last come a deleted statement and a replaced constant.
+   `line_delete`, which removes a whole line, is never chosen. `max-mutants`
+   (50) caps the run, best operators first.
+5. mutator runs only those mutants, each against the test blocks that cover
+   its line.
+
+mutator has no hook for choosing mutants, so the workflow wraps three of
+its internal functions. That is why it installs mutator from GitHub at a
+pinned commit, `mutator-ref`, and checks for those functions before using
+them. A commit without them fails the run with a message that says so. The
+result is the same `mutants` JSON as mutation.yml's.
+
+Limitations:
+
+- mutator drops every mutant of a file whose mutants it cannot parse back.
+  In a UTF-8 locale, `deparse()` writes a bidi control character such as
+  `"\u202a"` as itself, and R's parser refuses it. zumsgpack's
+  `R/classes.R` gets no mutants for that reason. The summary names each
+  such file.
+- A deleted statement is shown at the first line of the statement it
+  removes.
+
+### `mutation-review.yml` — survivors as review comments
+
+Posts the survivors of `mutation.yml` (with `changed-lines-only`) and
+`r-mutation.yml` as one pull-request review, each comment on its line:
+
+> `x > hi` → `x >= hi` survived: no test failed. A test at the boundary
+> would catch it.
+
+```yaml
+  review:
+    needs: [c, r]
+    if: ${{ !cancelled() && (needs.c.outputs.mutants != '' || needs.r.outputs.mutants != '') }}
+    permissions:
+      pull-requests: write
+    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@v1
+    with:
+      results: ${{ toJSON(needs.*.outputs.mutants) }}
+```
+
+It is a separate workflow because it writes. A reusable workflow cannot hold
+more than its caller grants, so `pull-requests: write` in the mutation
+workflows would fail every caller that did not grant it. It also keeps the
+write token away from the jobs that run the package's code. The review job
+checks nothing out and runs nothing of the package. `report.yml` is the same
+arrangement for `fuzz.yml`.
+
+- **One review per run.** A later run leaves alone a comment whose mutant
+  still survives. It deletes the comments whose mutant is now killed or no
+  longer exists, and posts only what is new.
+- **Feedback.** The job summary lists each survivor from an earlier run as
+  killed, still surviving, or not mutated this time. That is the signal
+  that a comment led to a test.
+- **`max-comments`** (10) caps the comments on the pull request at once.
+  The rest are listed in the job summary, and the review links to it. A
+  survivor on a line the diff does not show is listed, not posted.
+- **Forks.** A pull request from a fork gets a read-only token, whatever the
+  caller asks for. There the survivors go to the job summary only.
+- **Never red.** Neither the review nor the mutation jobs fail on a
+  survivor, and an API error is a warning and a summary line.
+
 ### `assurance.yml` — does the package do what its assurance file says?
 
 The portfolio standard, `pedrobtz/packages:claude/shared/assurance.md`,

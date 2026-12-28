@@ -1,0 +1,9 @@
+Package: mutpr
+Title: A Fixture for r-mutation.yml
+Version: 0.0.1
+Authors@R: person("A", "Fixture", email = "a@example.org", role = c("aut", "cre"))
+Description: Two functions with one test gap each, for the self-test.
+License: MIT
+Encoding: UTF-8
+Suggests: testthat (>= 3.0.0)
+Config/testthat/edition: 3
