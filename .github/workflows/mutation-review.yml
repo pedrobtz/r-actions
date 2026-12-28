@@ -259,8 +259,10 @@ jobs:
               say("")
               survivors, current = [], {}
               rank = 0
-              say("| Tool | Changed lines | Mutants run | Killed | Survived | Skipped as arid | Seconds |")
-              say("|:-----|--------------:|------------:|-------:|---------:|----------------:|--------:|")
+              # Mull runs every mutant of a changed line and keeps the line's most
+              # telling one; mutator runs one a line. So the counts are of lines.
+              say("| Tool | Changed lines | Mutants run | Lines killed | Lines survived | Arid mutants skipped | Seconds |")
+              say("|:-----|--------------:|------------:|-------------:|---------------:|---------------------:|--------:|")
               for r in results:
                   tool = r.get("tool", "?")
                   ms = r.get("mutants") or []
@@ -395,6 +397,6 @@ jobs:
               if path:
                   with open(path, "a", encoding="utf-8") as f:
                       f.write(text)
-              else:
-                  sys.stdout.write(text)
+              # In the log too: the API serves a run's log but not its summary.
+              sys.stdout.write(text)
               sys.exit(0)
