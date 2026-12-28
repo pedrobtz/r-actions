@@ -357,8 +357,9 @@ on:
           and `nold` jobs, and not in `nosuggests`, which exists to check
           without the Suggests. It is for what the dependency step would
           otherwise build from source and cannot build in time: a heavy
-          Suggests with no binary for R-devel, such as duckdb, taken as a
-          binary from r-universe. pak keeps an installed package that
+          Suggests the job's repository has no binary of, taken as a binary
+          from r-universe. The containers and `nold` get R-devel binaries from
+          r-hub's repositories; see "pre-install" in the README. pak keeps an installed package that
           satisfies DESCRIPTION, so the later install leaves it alone.
           Typically `Rscript tools/ci-binaries.R`. The command decides for
           itself which jobs it applies to (by R version, OS or distro), and a
