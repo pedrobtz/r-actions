@@ -586,6 +586,9 @@ jobs:
         run: |
           set -eu
           cfg="$RUNNER_TEMP/mull.yml"
+          # The summary's seconds count the instrumented build and the run, as
+          # r-mutation's count mutator's compile, baseline and mutants.
+          date +%s > "$RUNNER_TEMP/mull.start"
           {
             echo "timeout: ${TIMEOUT}"
             # A changed-lines run, on a few lines, can afford more than Mull's
@@ -627,7 +630,7 @@ jobs:
         run: |
           set -eu
           : > "$RUNNER_TEMP/mull.log"
-          start=$(date +%s)
+          start=$(cat "$RUNNER_TEMP/mull.start" 2>/dev/null || date +%s)
           for t in $TESTS; do
             [ -x "$t" ] || { echo "::error::$t is not an executable the build produced"; exit 1; }
             echo "::group::mull-runner $t"

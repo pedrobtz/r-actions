@@ -293,7 +293,7 @@ if has mull; then
     "mull: \`n < 0\` -> \`n <= 0\`, untested at 0, survives"
   check "$j" 'not any(m["line"] in (22, 27, 28) for m in d["mutants"])' \
     "mull: the printf line and the allocation check are arid"
-  check "$j" 'd["error"] is None' "mull: no error"
+  check "$j" 'd["error"] is None and isinstance(d["seconds"], int)' "mull: no error, and the build and run timed"
 fi
 
 # --- r ----------------------------------------------------------------------
