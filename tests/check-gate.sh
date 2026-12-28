@@ -21,11 +21,15 @@ cat > "$work/bin/gh" <<'STUB'
 # `gh api .../actions/workflows/<file>/runs...`: the last successful
 # scheduled run's head commit, from $LAST; `deny` fails as a token without
 # `actions: read` does.
+# `gh api repos/o/r`: whether the repository is private, from $API_PRIVATE.
 set -f
 case "$2" in
   */actions/workflows/*)
     [ "${LAST:-}" = deny ] && exit 1
     printf '%s\n' "${LAST:-}"; exit 0 ;;
+  repos/o/r)
+    [ "${API_PRIVATE:-}" = deny ] && exit 1
+    printf '%s\n' "${API_PRIVATE:-false}"; exit 0 ;;
 esac
 printf '%s\n' "$(wc -w <<<"$FILES" | tr -d ' ')" $FILES
 STUB
@@ -53,6 +57,7 @@ case_() {
     FILES="$7" WORKFLOW_REF="${8:-o/r/.github/workflows/native-checks.yaml@refs/pull/1/merge}" \
     FILE_RULES="${9:-true}" R_ACTIONS_SKIP_R_ONLY="${10:-}" \
     PR_BASE=a PR_HEAD=b BEFORE=c AFTER=d FORCED=false HEAD_SHA=abc123 BRANCH=main \
+    PRIVATE="${PRIVATE-false}" PRIVATE_CI="${PRIVATE_CI:-}" \
     bash "$work/gate.sh" >/dev/null 2>&1
   local got; got=$(tr '\n' ' ' <"$out" | sed 's/ $//')
   if [ "$got" = "$want" ]; then echo "ok   $name"
@@ -122,5 +127,22 @@ LAST=abc123 case_ "schedule, odd workflow_ref: runs"    "$F" schedule null rchk 
 LAST=abc123 case_ "dispatch on that commit: runs"       "$F" workflow_dispatch null fuzz auto "$R"
 LAST=abc123 case_ "schedule, fuzz, unchanged: runs"   "$F" schedule null fuzz auto "$R"
 LAST=abc123 case_ "push on that commit: classified"     "docs-only=false scope=code profile=quick" push null fuzz auto "$R"
+
+# A private repository pays for its minutes: one quick R CMD check, unless a
+# manual run, `full-ci` or the R_ACTIONS_PRIVATE_CI variable asks for more.
+Q="docs-only=true scope=metadata profile=quick"
+PRIVATE=true case_ "private, pull request: one quick check"  "$Q" pull_request '[]' r-cmd-check auto "$C"
+PRIVATE=true case_ "private, no profile input: the same"     "$Q" pull_request '[]' valgrind "" "$C"
+PRIVATE=true case_ "private, push: the same"                 "$Q" push null r-cmd-check auto "$C"
+PRIVATE=true case_ "private, schedule: the same"             "$Q" schedule null rchk auto "$C"
+PRIVATE=true case_ "private, file rules off: the same"       "$Q" pull_request '[]' fuzz "" "$C" "" false
+PRIVATE=true case_ "private, docs change: still nothing"     "docs-only=true scope=docs profile=quick" pull_request '[]' r-cmd-check auto "README.md"
+PRIVATE=true case_ "private, ci:docs: still nothing"         "docs-only=true scope=docs profile=quick" pull_request '["ci:docs"]' r-cmd-check auto "$C"
+PRIVATE=true case_ "private, full-ci: full"                  "docs-only=false scope=code profile=full" pull_request '["full-ci"]' fuzz auto "$C"
+PRIVATE=true case_ "private, dispatch: full"                 "docs-only=false scope=code profile=full" workflow_dispatch null fuzz auto "$C"
+PRIVATE=true PRIVATE_CI=full case_ "private, variable full: as public" "docs-only=false scope=code profile=quick" pull_request '[]' fuzz auto "$C"
+PRIVATE= API_PRIVATE=true case_ "event silent, API private: quick"  "$Q" schedule null rchk auto "$C"
+PRIVATE= API_PRIVATE=false case_ "event silent, API public: runs"   "$F" schedule null rchk auto "$C"
+PRIVATE= API_PRIVATE=deny case_ "event silent, API fails: runs"     "$F" schedule null rchk auto "$C"
 
 exit "$failed"

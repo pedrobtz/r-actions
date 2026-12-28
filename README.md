@@ -2564,6 +2564,30 @@ gh label create ci:minimal  --color 0E8A16 --force --description "One quick R CM
 gh label create skip-ci:fuzz --color FBCA04 --force --description "Skip fuzz.yml on this pull request"
 ```
 
+#### Private repositories
+
+GitHub charges Actions minutes for private repositories only, against one
+monthly allowance for the whole account, and refuses every private job once it
+is spent. One package's full checks can spend it in a day. So in a private
+repository every run is treated like a pull request labelled `ci:minimal`:
+`r-cmd-check` runs its `quick-runners` legs, one Linux R-release check by
+default, and every other gated job is skipped. `coverage.yml` is skipped too.
+Changing the repository to public brings everything back, with no edit.
+
+To run more in a private repository:
+
+- the `full-ci` label, for one pull request;
+- a manual run, for a whole workflow: `gh workflow run <caller> --ref main`;
+- the repository variable `R_ACTIONS_PRIVATE_CI` set to `full`, for the
+  behaviour of a public repository:
+  `gh variable set R_ACTIONS_PRIVATE_CI --body full`.
+
+What this does not cover: a package's own jobs that do not use `changes.yml`,
+and the ungated workflows other than `coverage.yml`, `pkgdown.yml` among them.
+Each gate also takes a runner for a few seconds, which GitHub bills as a full
+minute. `coverage.yml` decides from the event alone, so if an event does not
+say whether the repository is private, it runs.
+
 #### Skipping without a runner
 
 The gate is a job, so on its own it still takes a runner to decide that
