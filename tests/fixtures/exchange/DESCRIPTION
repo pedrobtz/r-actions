@@ -1,0 +1,7 @@
+Package: exchangefixture
+Title: A Package Whose Files Cross Platforms
+Version: 0.0.1
+Authors@R: person("r-actions", role = c("aut", "cre"), email = "nobody@example.com")
+Description: The smallest package exchange.yml can run on.
+License: MIT
+Encoding: UTF-8

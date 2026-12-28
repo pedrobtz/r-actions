@@ -147,6 +147,20 @@ jobs:
           /tmp/allowed-warnings/bin/pip install --quiet pyyaml
           PATH="/tmp/allowed-warnings/bin:$PATH" bash tests/check-allowed-warnings.sh
 
+  exchange-script:
+    name: exchange fails on a missing leg, an empty one and a bad file
+    # A leg that is not read is a green check that compared less than it says.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the two steps on stand-in legs
+        run: |
+          python3 -m venv /tmp/exchange
+          /tmp/exchange/bin/pip install --quiet pyyaml
+          PATH="/tmp/exchange/bin:$PATH" bash tests/check-exchange.sh
+
   pkgdown-cleanup:
     name: pkgdown removes agent pages and their Markdown twins
     # A page left behind publishes a package's CLAUDE.md on its site, and
@@ -448,4 +462,13 @@ jobs:
       os: '["ubuntu-latest"]'
       setup-r: false
       profile: auto
+      skip-docs-only: false
+
+  # The whole of exchange.yml on a package small enough to install in seconds:
+  # the artifacts really cross from one system and R version to another.
+  exchange:
+    uses: ./.github/workflows/exchange.yml  # zizmor: ignore[self-repository]
+    with:
+      working-directory: tests/fixtures/exchange
+      legs: '[{"os": "windows-latest", "r": "release"}, {"os": "ubuntu-latest", "r": "oldrel-4"}]'
       skip-docs-only: false

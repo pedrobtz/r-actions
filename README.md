@@ -33,6 +33,9 @@ uploaded on every run. An upload never fails its job: no job reads
 another's artifacts, so each is there for a person to read, and when the
 storage is full anyway the check's own result stands, with the upload's
 error as an annotation. `tests/lint-workflows.py` enforces all three rules.
+The one exception to "no job reads another's" is `exchange.yml`, whose second
+half reads the files of the first; there a leg whose upload was refused fails
+the jobs that should have read it.
 
 ### Supply chain
 
@@ -1346,6 +1349,52 @@ whole example is [`examples/platforms.yml`](examples/platforms.yml).
 The portfolio's rule (`packages/claude/shared/ci.md`): a package's own per-OS
 checks go through this workflow, so a pull request runs at most one macOS and
 one Windows job beyond r-cmd-check's.
+
+### `exchange.yml` — written on one platform, read on every other
+
+A package that writes files promises that what one machine wrote, another
+reads. Each leg of a check matrix reads only its own files, so a 32-bit
+`long`, a byte order, an encoding or a newer R's serialization header passes
+on every leg and fails between two.
+
+Here each leg (a system and an R version) writes its files, and then each leg
+reads everybody's. The package supplies one R script, run from its root with
+the package installed:
+
+```r
+# tools/exchange.R
+args <- commandArgs(trailingOnly = TRUE)
+values <- list(numbers = c(0.1, NA, NaN), text = c("caf\u00e9", NA))
+
+if (args[[1]] == "write") {
+  for (n in names(values)) mypkg::write_it(values[[n]], file.path(args[[2]], n))
+} else {
+  for (dir in args[-1]) for (n in names(values)) {
+    stopifnot(identical(mypkg::read_it(file.path(dir, n)), values[[n]]))
+  }
+}
+```
+
+```yaml
+jobs:
+  exchange:
+    uses: pedrobtz/r-actions/.github/workflows/exchange.yml@v1
+    with:
+      profile: auto
+```
+
+Each directory is named after its leg (`exchange-windows-latest-release`), so
+a failure says who wrote the file. A leg that wrote nothing, or whose files
+did not arrive, fails the jobs that should have read them.
+
+Every leg takes two jobs. The default `legs` are R release on Linux, macOS and
+Windows, and `oldrel-4` on Linux; `quick-legs`, for `profile: quick`, are
+Windows and the old R. Set the old version to the oldest one DESCRIPTION
+allows. Other inputs: `script` (default `tools/exchange.R`), `extra-packages`
+(only hard dependencies are installed otherwise), `working-directory`,
+`timeout-minutes` and `skip-docs-only`. Call it once per run, since a second
+call would use the same artifact names. The whole example is
+[`examples/exchange.yml`](examples/exchange.yml).
 
 ### `fuzz.yml` — coverage-guided fuzzing
 
