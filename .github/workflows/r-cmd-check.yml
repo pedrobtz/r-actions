@@ -97,9 +97,10 @@ on:
           Keep the `containers` job's installed dependencies in the Actions
           cache between runs, one entry per image, DESCRIPTION and R-devel
           build, renewed weekly. A pull request restores it and installs
-          only what is missing; a schedule and a manual dispatch install
-          everything afresh and save the result, so they still check
-          against today's CRAN.
+          only what is missing, from the newest entry for the same image, R
+          version and DESCRIPTION; a schedule and a manual dispatch install
+          everything afresh and save the result, so they still check against
+          today's CRAN and refresh what pull requests restore.
 
           The images get no binaries that fit: clang23 built all 75 of
           decimal's dependencies from source, arrow alone in 20 minutes, on
@@ -1189,8 +1190,8 @@ jobs:
 
       # A library of the job's own, first on the path, so that what the
       # cache holds is the dependencies alone and never the image's library.
-      # The key names the image, the DESCRIPTION, the R-devel build and the
-      # week, so a new R-devel build or a new week starts afresh.
+      # The key names the image, the R version, the DESCRIPTION, the week
+      # and the R-devel build; a schedule and a dispatch start afresh.
       - name: Prepare the dependency library
         id: deps-lib
         if: inputs.container-cache
@@ -1201,8 +1202,8 @@ jobs:
           mkdir -p "$lib"
           echo "R_LIBS=${lib}" >> "$GITHUB_ENV"
           echo "path=${lib}" >> "$GITHUB_OUTPUT"
-          rev=$(Rscript -e 'cat(R.version$major, R.version$minor, R.version[["svn rev"]], sep = "-")')
-          echo "r=${rev}" >> "$GITHUB_OUTPUT"
+          echo "r=$(Rscript -e 'cat(R.version$major, R.version$minor, sep = ".")')" >> "$GITHUB_OUTPUT"
+          echo "rev=$(Rscript -e 'cat(R.version[["svn rev"]])')" >> "$GITHUB_OUTPUT"
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
       # A pull request restores; a schedule and a dispatch install afresh.
@@ -1212,7 +1213,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.deps-lib.outputs.path }}
-          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}
+          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}
+          # R-devel's revision moves daily, so an exact hit is rare: the
+          # newest entry for the same R version and DESCRIPTION will do, and
+          # pak installs what it lacks.
+          restore-keys: |
+            r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-
+            r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-
+            r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-
 
       # dependencies = TRUE, so Suggests are included: R CMD check reports a
       # missing Suggests as an ERROR, not a NOTE. _R_CHECK_FORCE_SUGGESTS_
@@ -1231,7 +1239,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.deps-lib.outputs.path }}
-          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}
+          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}
 
       - name: Apply caller environment
         if: inputs.env != ''
