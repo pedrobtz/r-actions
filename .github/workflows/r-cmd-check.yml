@@ -891,6 +891,7 @@ jobs:
           http-user-agent: ${{ matrix.config.http-user-agent }}
 
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:
@@ -1179,15 +1180,6 @@ jobs:
           $(R CMD config CC) $(R CMD config CFLAGS) -dM -E /tmp/probe.c \
             | grep -E '__STDC_VERSION__|__clang_major__|^#define __GNUC__' || true
 
-      - name: Run the caller's pre-install command
-        if: inputs.pre-install != ''
-        shell: bash
-        env:
-          PRE_INSTALL: ${{ inputs.pre-install }}
-        run: |
-          set -eu
-          bash -c "$PRE_INSTALL"
-
       # A library of the job's own, first on the path, so that what the
       # cache holds is the dependencies alone and never the image's library.
       # The key names the image, the R version, the DESCRIPTION, the week
@@ -1221,6 +1213,22 @@ jobs:
             r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-
             r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-
             r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-
+
+      # After the dependency library is prepared and restored, not before
+      # (#182): R_LIBS points at it from here on, so what the command
+      # installs lands in the library pak counts and the cache saves, and
+      # the restore cannot overwrite it. Before, a duckdb binary went to the
+      # user library, pak did not count it, and built it from source for
+      # 39.5 minutes on clang23 (zutable, 2026-12-30).
+      - name: Run the caller's pre-install command
+        id: pre-install
+        if: inputs.pre-install != ''
+        shell: bash
+        env:
+          PRE_INSTALL: ${{ inputs.pre-install }}
+        run: |
+          set -eu
+          bash -c "$PRE_INSTALL"
 
       # dependencies = TRUE, so Suggests are included: R CMD check reports a
       # missing Suggests as an ERROR, not a NOTE. _R_CHECK_FORCE_SUGGESTS_
@@ -1869,6 +1877,7 @@ jobs:
             stop("This image has long double enabled; it is not the nold flavor.")
 
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:

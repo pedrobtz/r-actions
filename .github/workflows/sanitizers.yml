@@ -693,6 +693,7 @@ jobs:
           http-user-agent: release
 
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:
@@ -1142,23 +1143,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run the caller's pre-install command
-        if: inputs.pre-install != ''
-        shell: bash
-        env:
-          PRE_INSTALL: ${{ inputs.pre-install }}
-        run: |
-          set -eu
-          bash -c "$PRE_INSTALL"
-
-      # dependencies = TRUE, so Suggests are included: R CMD check reports a
-      # missing Suggests as an ERROR, not a NOTE, and most of these images'
-      # binary repository does not carry them. _R_CHECK_FORCE_SUGGESTS_ below
-      # is the backstop for the ones that still fail to build instrumented.
-      # Hard dependencies always: R CMD INSTALL refuses to build a package
-      # whose Depends, Imports or LinkingTo are missing, so skipping them is
-      # not "fewer dependencies", it is a job that cannot start. pak reads NA
-      # as exactly those three fields.
       # A library of the job's own, first on the path; see container-cache.
       - name: Prepare the dependency library
         id: deps-lib
@@ -1187,6 +1171,30 @@ jobs:
             r-actions-asan-deps-${{ matrix.container }}-${{ inputs.asan-dependencies }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-
             r-actions-asan-deps-${{ matrix.container }}-${{ inputs.asan-dependencies }}-${{ steps.deps-lib.outputs.r }}-
 
+      # After the dependency library is prepared and restored, not before
+      # (#182): R_LIBS points at it from here on, so what the command
+      # installs lands in the library pak counts and the cache saves, and
+      # the restore cannot overwrite it. Before, a duckdb binary went to the
+      # user library, pak did not count it, and built it from source for
+      # 39.5 minutes on clang23 (zutable, 2026-12-30).
+      - name: Run the caller's pre-install command
+        id: pre-install
+        if: inputs.pre-install != ''
+        shell: bash
+        env:
+          PRE_INSTALL: ${{ inputs.pre-install }}
+        run: |
+          set -eu
+          bash -c "$PRE_INSTALL"
+
+      # dependencies = TRUE, so Suggests are included: R CMD check reports a
+      # missing Suggests as an ERROR, not a NOTE, and most of these images'
+      # binary repository does not carry them. _R_CHECK_FORCE_SUGGESTS_ below
+      # is the backstop for the ones that still fail to build instrumented.
+      # Hard dependencies always: R CMD INSTALL refuses to build a package
+      # whose Depends, Imports or LinkingTo are missing, so skipping them is
+      # not "fewer dependencies", it is a job that cannot start. pak reads NA
+      # as exactly those three fields.
       - name: Install dependencies
         env:
           ALL_DEPENDENCIES: ${{ inputs.asan-dependencies }}
