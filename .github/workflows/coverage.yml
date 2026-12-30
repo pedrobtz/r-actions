@@ -23,6 +23,18 @@ on:
         type: number
         required: false
         default: 60
+      env:
+        description: >
+          Extra environment variables for the tests, one NAME=VALUE per
+          line, in both jobs, as sanitizers.yml and valgrind.yml take them:
+          to count a test path a package normally skips, such as zuarrow's
+          ZUARROW_FETCH_FIXTURES (r-actions#75). Lines starting with # are
+          ignored.
+
+          Do not put secrets here: workflow inputs are not masked in logs.
+        type: string
+        required: false
+        default: ""
       native:
         description: >
           Also run the `native` job: line and branch coverage of the C in
@@ -164,6 +176,20 @@ jobs:
           extra-packages: any::covr
           # Config/Needs/coverage in DESCRIPTION, as r-lib's own template.
           needs: coverage
+
+      - name: Apply caller environment
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
 
       - name: Run coverage
         id: coverage
@@ -541,6 +567,20 @@ jobs:
       # R CMD check itself deliberately: check copies the package elsewhere
       # to test it, and the .gcda counters would accumulate against that copy
       # rather than against the tree gcov is about to read.
+      - name: Apply caller environment
+        if: steps.probe.outputs.skip == 'false' && inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+
       - name: Exercise the package
         if: steps.probe.outputs.skip == 'false'
         env:
