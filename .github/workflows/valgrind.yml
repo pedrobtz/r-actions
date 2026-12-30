@@ -78,7 +78,8 @@ on:
           -- and the testthat files run one after another in one valgrind
           process, starting with the files the pull request touches and the
           test-<name>.R of each R/ or src/ file it touches, until the budget
-          is spent; the file running then finishes. The step summary lists
+          is spent; the file running then may finish, or is stopped two
+          minutes past the budget. The step summary lists
           what ran and what was not reached. A schedule and a manual
           dispatch run the whole suite inside R CMD check. 0 runs the whole
           suite on a pull request too.
@@ -735,11 +736,13 @@ jobs:
           RUNNER
 
           deadline=$(( $(date +%s) + BUDGET * 60 ))
-          # The last file started may run past the deadline; this stops one that
-          # never ends, with room for the job's own limit to stay the backstop.
+          # The last file started may run past the deadline, by two minutes at
+          # most: then it is stopped. One file can be most of a suite --
+          # zucbor's test-msgpack-decode.R ran 9 minutes under rcnst on the
+          # trial -- and the job still has to fit a pull request's ten.
           status=0
           # shellcheck disable=SC2086
-          timeout -k 30 $(( BUDGET * 60 + 240 )) R $R_WRAP --vanilla --no-echo -f check/pr-tests/run.R \
+          timeout -k 30 $(( BUDGET * 60 + 120 )) R $R_WRAP --vanilla --no-echo -f check/pr-tests/run.R \
             --args "$pkg" "$lib" "$deadline" > check/pr-tests/tests.Rout 2>&1 || status=$?
           cat check/pr-tests/tests.Rout
 
@@ -749,7 +752,7 @@ jobs:
             # apart from the .Rout files the scan reads. What it printed before is
             # still in the log above.
             mv check/pr-tests/tests.Rout check/pr-tests/tests.Rout.partial
-            echo "::warning::the test run was stopped $(( BUDGET + 4 )) minutes in, inside a file; its findings up to there are in the log, and its leak summary is not read"
+            echo "::warning::the test run was stopped $(( BUDGET + 2 )) minutes in, inside a file; its findings up to there are in the log, and its leak summary is not read"
           fi
           {
             echo "### Tests under the pull request's ${BUDGET}-minute budget"
