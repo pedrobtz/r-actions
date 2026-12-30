@@ -35,6 +35,10 @@ check "a pull request runs under the budget" '[ "$(budget pull_request)" = 5 ]'
 echo 'Sys.setenv(X = "1")' >> "$work/pkg/tests/testthat.R"
 check "a testthat.R that does more runs the whole suite" '[ "$(budget pull_request)" = 0 ]'
 cp "$root/tests/fixtures/pr-tests/tests/testthat.R" "$work/pkg/tests/testthat.R"
+# The nosuggests guard around test_check() is fine.
+printf 'if (requireNamespace("testthat", quietly = TRUE)) {\n  library(testthat)\n  test_check("prtests")\n}\n' > "$work/pkg/tests/testthat.R"
+check "a requireNamespace() guard keeps the budget" '[ "$(budget pull_request)" = 5 ]'
+cp "$root/tests/fixtures/pr-tests/tests/testthat.R" "$work/pkg/tests/testthat.R"
 echo 'stopifnot(TRUE)' > "$work/pkg/tests/other.R"
 check "a script beside testthat.R runs the whole suite" '[ "$(budget pull_request)" = 0 ]'
 rm "$work/pkg/tests/other.R"

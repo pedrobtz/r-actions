@@ -545,9 +545,13 @@ jobs:
               elif ls tests | grep -vxE 'testthat|testthat\.R' | grep -qE '\.([Rr]|Rin)$'; then
                 echo "tests/ holds scripts beside testthat.R, which only R CMD check runs: the whole check runs."
               elif grep -vE '^[[:space:]]*(#|$)' tests/testthat.R \
-                     | grep -vqE '^[[:space:]]*((library|require|suppressPackageStartupMessages)\(|test_check\()'; then
+                     | sed -E 's/requireNamespace\([^)]*\)//g' \
+                     | sed -E 's/^[[:space:]]*(library|require|suppressPackageStartupMessages|test_check)\(.*$//' \
+                     | sed -E 's/if//g; s/[][(){}&|![:space:]]//g' | grep -q .; then
                 # Anything else in testthat.R -- an option, an environment variable --
-                # would be missing from a run that does not go through it.
+                # would be missing from a run that does not go through it. Loading
+                # packages, test_check() and an `if (requireNamespace(...))` guard
+                # around them, the nosuggests shape, are all it may hold.
                 echo "tests/testthat.R does more than load packages and call test_check(): the whole check runs."
               else
                 budget=$PR_BUDGET
