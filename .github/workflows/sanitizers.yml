@@ -37,12 +37,17 @@ on:
         default: ""
       env:
         description: >
-          Extra environment variables for the check step, one NAME=VALUE per
-          line. Exists so a caller can opt into test paths that are normally
-          skipped -- an exhaustive sweep behind a package's own
-          PKG_SLOW_TESTS flag, say. Without it a caller who wants that has to
-          copy this whole job, and a copied sanitizer job is one that stops
-          being maintained.
+          Extra environment variables for the package's install and its
+          check, one NAME=VALUE per line, in every job. Exists so a caller
+          can opt into test paths that are normally skipped -- an exhaustive
+          sweep behind a package's own PKG_SLOW_TESTS flag, say. Without it a
+          caller who wants that has to copy this whole job, and a copied
+          sanitizer job is one that stops being maintained.
+
+          MAKEFLAGS=-j4 here builds the package in parallel on GitHub's
+          four-core runners. Since v1.60.0 the variables are set before the
+          package is installed; until then they reached the ASan jobs' run
+          but not their install, which was most of the job (r-actions#179).
 
           Do not put secrets here: workflow inputs are not masked in logs.
         type: string
@@ -879,6 +884,25 @@ jobs:
           echo "--- ${SUPPRESSIONS} ---"
           cat "${GITHUB_WORKSPACE}/${SUPPRESSIONS}"
 
+      # Before the install, after the flag and reporting steps: the caller's
+      # env reaches the build (MAKEFLAGS=-j4, say), and a caller's
+      # UBSAN_OPTIONS still overrides this job's. It ran after the install
+      # until v1.60.0, so a caller's MAKEFLAGS reached only R CMD check's
+      # own build (r-actions#179).
+      - name: Apply caller environment
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+
       # Verify the detector actually got built in, rather than trusting that
       # passing a flag made it so. This checks the *installed* .so, not the
       # build log: the log records the command that was meant to produce the
@@ -925,20 +949,6 @@ jobs:
             echo "No shared object was installed; nothing to verify." >&2
             exit 1
           fi
-
-      - name: Apply caller environment
-        if: inputs.env != ''
-        env:
-          CALLER_ENV: ${{ inputs.env }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
-            case "$line" in
-              ''|'#'*) continue ;;
-              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
-              *) echo "Ignoring malformed env line: $line" >&2 ;;
-            esac
-          done
 
       - name: Run R CMD check with sanitizers
         shell: Rscript {0}
@@ -1386,6 +1396,24 @@ jobs:
           echo "--- ${SUPPRESSIONS} ---"
           cat "${GITHUB_WORKSPACE}/${SUPPRESSIONS}"
 
+      # Before the install, which is most of this job: zusmt's (OpenSMT and
+      # CaDiCaL, about 180 translation units) took 13 of its 15 minutes in
+      # it on one core, because this step ran after it until v1.60.0 and the
+      # caller's MAKEFLAGS=-j4 never reached the build (r-actions#179).
+      - name: Apply caller environment
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+
       # --preclean matters. An object file left in src/ that is newer than its
       # source is reused, the sanitizer flags then reach only the link step,
       # and the result is a green job on a build with no instrumentation in
@@ -1431,20 +1459,6 @@ jobs:
             echo "No shared object was installed; nothing to verify." >&2
             exit 1
           fi
-
-      - name: Apply caller environment
-        if: inputs.env != ''
-        env:
-          CALLER_ENV: ${{ inputs.env }}
-        run: |
-          set -eu
-          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
-            case "$line" in
-              ''|'#'*) continue ;;
-              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
-              *) echo "Ignoring malformed env line: $line" >&2 ;;
-            esac
-          done
 
       # ASan aborts on a memory error, so a finding is usually a non-zero
       # exit. The grep is for the cases where it is not: a diagnostic from a

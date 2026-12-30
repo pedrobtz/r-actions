@@ -526,6 +526,22 @@ jobs:
           /tmp/pre-install/bin/pip install --quiet pyyaml
           PATH="/tmp/pre-install/bin:$PATH" bash tests/check-pre-install.sh
 
+  caller-env:
+    name: a caller's env reaches the package's build
+    # v1.59.0 applied it after the ASan install, so MAKEFLAGS=-j4 never
+    # reached the build that was most of the job, and lto and rchk had no
+    # env at all (#179).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the step order and run the env steps
+        run: |
+          python3 -m venv /tmp/caller-env
+          /tmp/caller-env/bin/pip install --quiet pyyaml
+          PATH="/tmp/caller-env/bin:$PATH" bash tests/check-caller-env.sh
+
   major-tag:
     name: v1 tracks the newest release
     # Tags do not move on a pull request, so this would only ever report the

@@ -157,6 +157,28 @@ on:
         type: string
         required: false
         default: ""
+      env:
+        description: >
+          Extra environment variables for the analysis run inside the rchk
+          container, one NAME=VALUE per line, as sanitizers.yml and
+          valgrind.yml take them. Lines starting with # are ignored. They
+          reach the dependency installs, the bitcode build of the package
+          and rchk itself, through `docker run --env-file`.
+
+          The case it was added for is a parallel build: the image's r-check
+          runs make serially, and zusmt's "Run rchk in Docker" (OpenSMT and
+          CaDiCaL, about 180 translation units) took 13 of the job's 14.2
+          minutes (r-actions#179). GitHub's Linux runners have four cores:
+
+              env: |
+                MAKEFLAGS=-j4
+
+          Empty by default, which builds serially as before.
+
+          Do not put secrets here: workflow inputs are not masked in logs.
+        type: string
+        required: false
+        default: ""
       system-packages:
         description: >
           System libraries the package needs to build, as apt package names
@@ -610,6 +632,28 @@ jobs:
           # docker run starts from the image, so an install in a run of its
           # own would be gone by the next.
 
+      # The caller's env, for the container rather than this runner: every
+      # docker run starts from the image, so it goes in by --env-file. Only
+      # NAME=VALUE lines are written, because a bare NAME in an env file
+      # makes docker copy that variable from the runner instead. Written
+      # even when empty, so the run below always passes the same file.
+      - name: Write the caller environment for the container
+        id: caller-env
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          out="${RUNNER_TEMP}/caller.env"
+          : > "$out"
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$out" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+          sed 's/^/caller env: /' "$out"
+
       # pipefail, because the default shell has none: without it the exit
       # status is tee's, so a failed pull, an rchk crash or a package that
       # would not install left an empty log -- which the steps below read as
@@ -689,6 +733,7 @@ jobs:
           fi
           status=0
           docker run --rm -v "$(pwd)/rchk-packages":/check \
+            --env-file "${RUNNER_TEMP}/caller.env" \
             --entrypoint bash "$RCHK_IMAGE" -c "$cmd" | tee rchk-output.txt || status=$?
 
           # rchk prints "Analyzed N functions" for every package it analyses.
