@@ -2193,6 +2193,12 @@ add while the change is still open.
 
   Vendored code and tests are already out, through `exclude`. Pass your own
   list to change the defaults, or an empty string to skip nothing.
+- `pr-mutate` does not apply: the changed lines are narrower than the
+  changed files. `pr-mutation-minutes` (8) counts from the start of the
+  job, so a slow `apt` mirror or build leaves mull-runner less time rather
+  than taking the job past `pr-timeout-minutes` (15). A binary the budget
+  stopped or never started is named in the result's `error`; the survivors
+  found before it still count.
 - The job never fails on what it finds. A build or Mull failure is an
   `error` in the result, and the review says so. Its output, `mutants`, is
   one line of JSON for [`mutation-review.yml`](#mutation-reviewyml--survivors-as-review-comments).
@@ -2268,6 +2274,12 @@ How a run works:
 5. mutator runs only those mutants, each against the test blocks that cover
    its line.
 
+`env` takes `NAME=VALUE` lines, set before mutator compiles the package, as
+in `coverage.yml`. `pr-mutation-minutes` (8) bounds the mutation step,
+compile and baseline included: past it mutator is stopped, and the result's
+`error` says the budget was spent. The job's own cap is `pr-timeout-minutes`
+(15). The zumsgpack pilot's whole job took about three minutes.
+
 mutator has no hook for choosing mutants, so the workflow wraps three of
 its internal functions. That is why it installs mutator from GitHub at a
 pinned commit, `mutator-ref`, and checks for those functions before using
@@ -2292,13 +2304,16 @@ Posts the survivors of `mutation.yml` (with `changed-lines-only`) and
 > `x > hi` → `x >= hi` survived: no test failed. A test at the boundary
 > would catch it.
 
+It writes to the pull request, so pin it by commit SHA, as `cran-release.yml`
+and `cran-accepted.yml` are, rather than at `@v1`, which moves:
+
 ```yaml
   review:
     needs: [c, r]
     if: ${{ !cancelled() && (needs.c.outputs.mutants != '' || needs.r.outputs.mutants != '') }}
     permissions:
       pull-requests: write
-    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@v1
+    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@<sha> # v1.x.y
     with:
       results: ${{ toJSON(needs.*.outputs.mutants) }}
 ```
@@ -2312,7 +2327,9 @@ arrangement for `fuzz.yml`.
 
 - **One review per run.** A later run leaves alone a comment whose mutant
   still survives. It deletes the comments whose mutant is now killed or no
-  longer exists, and posts only what is new.
+  longer exists, and posts only what is new. A comment is only deleted as
+  gone when its tool finished: a run that failed to install, build or stay
+  inside its budget, or did not run, leaves its earlier comments in place.
 - **Feedback.** The job summary lists each survivor from an earlier run as
   killed, still surviving, or not mutated this time. That is the signal
   that a comment led to a test.
@@ -2728,7 +2745,8 @@ sweep 17.5, zuhttp's gctorture at step 100 18
 | `valgrind.yml` | R CMD check `--use-valgrind --no-tests`, then the testthat files one by one under valgrind until the budget is spent | `pr-test-minutes` (5) |
 | `cran-special.yml` | rcnst the same way; rlibro and vnu unchanged | `pr-test-minutes` (5) |
 | `alloc-failure.yml` | every k-th allocation, k chosen to fit, spread over the whole range; `min-target-hits` scaled to the share swept | `pr-sweep-minutes` (6) |
-| `mutation.yml` | the changed sources only, or build-only when none changed; mull-runner stopped at the budget with a warning | `pr-mutate` (`changed`), `pr-mutation-minutes` (8) |
+| `mutation.yml` | the changed sources only, or build-only when none changed; mull-runner stopped at the budget with a warning. With `changed-lines-only`, the changed lines only, and the budget counts from the start of the job | `pr-mutate` (`changed`), `pr-mutation-minutes` (8) |
+| `r-mutation.yml` | the changed R lines only, one mutant each, at most `max-mutants`; mutator stopped at the budget, reported in its result | `max-mutants` (50), `pr-mutation-minutes` (8) |
 | `sanitizers.yml` | each UBSan leg builds the package once, inside R CMD check, and verifies that build | — |
 | `r-cmd-check.yml`, `sanitizers.yml` | the R-hub container legs (`containers`, `asan`) restore their dependencies from the cache, newest entry for the image, R version and DESCRIPTION; a schedule and a dispatch install afresh and save | `container-cache` (true) |
 
