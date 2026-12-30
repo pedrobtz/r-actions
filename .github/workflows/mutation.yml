@@ -110,7 +110,10 @@ on:
           mutant if every one was killed. Lines `arid` matches are skipped.
           Any other event, and `false`, run the whole set as before. It
           replaces `pr-mutate`, whose changed files it narrows to changed
-          lines; `pr-mutation-minutes` still bounds the run. The job never
+          lines. `pr-mutation-minutes` then counts from the start of the
+          job, install and build included, so that the job ends inside its
+          `pr-timeout-minutes`; what the budget cut short is an `error` in
+          the output, with the survivors found before it. The job never
           fails on what survives, nor on a build that breaks; it says so in
           the output instead.
         type: boolean
@@ -555,6 +558,9 @@ jobs:
           EXCLUDE: ${{ inputs.exclude }}
         run: |
           set -u
+          # The pull-request budget counts from here, so that a slow install
+          # or build leaves mull-runner less time, not the job past its cap.
+          date +%s > "$RUNNER_TEMP/job.start"
           skip=true sha="" n=0
           trap '{ echo "skip=$skip"; echo "sha=$sha"; echo "lines=$n"; } >> "$GITHUB_OUTPUT"' EXIT
           if ! sha=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha) || [ -z "$sha" ]; then
@@ -735,7 +741,14 @@ jobs:
           : > "$RUNNER_TEMP/mull.log"
           start=$(cat "$RUNNER_TEMP/mull.start" 2>/dev/null || date +%s)
           deadline=0
-          [ "${BUDGET:-0}" -le 0 ] || deadline=$(( $(date +%s) + BUDGET * 60 ))
+          if [ "${BUDGET:-0}" -gt 0 ]; then
+            # A changed-lines run counts from the start of the job (above).
+            from=$(cat "$RUNNER_TEMP/job.start" 2>/dev/null || date +%s)
+            [ "${PR_MODE:-}" = true ] || from=$(date +%s)
+            deadline=$(( from + BUDGET * 60 ))
+          fi
+          # What the budget cut short, for the changed-lines result.
+          : > "$RUNNER_TEMP/mull.budget"
           for t in $TESTS; do
             [ -x "$t" ] || { echo "::error::$t is not an executable the build produced"; exit 1; }
             if [ "${MUTATION_BUILD_ONLY:-}" = true ]; then
@@ -749,6 +762,7 @@ jobs:
               left=$(( deadline - $(date +%s) ))
               if [ "$left" -le 0 ]; then
                 echo "::warning::the ${BUDGET}-minute pull-request budget (pr-mutation-minutes) was spent before $t; the schedule mutates it"
+                echo "$t: not run, the ${BUDGET}-minute pull-request budget (pr-mutation-minutes) was spent" >> "$RUNNER_TEMP/mull.budget"
                 continue
               fi
               limit=(timeout "$left")
@@ -759,6 +773,7 @@ jobs:
             echo "::endgroup::"
             if [ "$status" -eq 124 ]; then
               echo "::warning::mull-runner $t ran past the ${BUDGET}-minute pull-request budget (pr-mutation-minutes) and was stopped; the schedule mutates everything"
+              echo "$t: stopped, the ${BUDGET}-minute pull-request budget (pr-mutation-minutes) was spent" >> "$RUNNER_TEMP/mull.budget"
             fi
           done
           cp "$RUNNER_TEMP/mull.log" mull.log
@@ -978,6 +993,17 @@ jobs:
               if os.environ.get(var, "success") != "success":
                   error = f"{what} ({os.environ.get(var) or 'skipped'}): see the job log"
                   break
+          if error is None:
+              # The run step lists each test binary the pull-request budget
+              # stopped or never started: what it found stands, but the lines
+              # only those binaries reach were not judged.
+              try:
+                  cut = [x.strip() for x in open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "mull.budget"),
+                                                 encoding="utf-8").read().splitlines() if x.strip()]
+              except OSError:
+                  cut = []
+              if cut:
+                  error = "incomplete: " + "; ".join(cut)
           try:
               seconds = int(open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "mull.seconds")).read())
           except (OSError, ValueError):

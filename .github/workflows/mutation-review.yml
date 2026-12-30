@@ -15,7 +15,7 @@
 #     if: ${{ !cancelled() && (needs.c.outputs.mutants != '' || needs.r.outputs.mutants != '') }}
 #     permissions:
 #       pull-requests: write
-#     uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@v1
+#     uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@<sha> # pinned: it writes
 #     with:
 #       results: ${{ toJSON(needs.*.outputs.mutants) }}
 #
@@ -325,6 +325,12 @@ jobs:
               for c, m in old:
                   if current.get(m.get("k")) == "survived" and c.get("line") is not None:
                       keep[m["k"]] = c
+              # A comment this run did not judge again stays: its tool did not
+              # finish (a failed install or build, the pull-request budget), or
+              # did not run at all. Only a finished run says a mutant is gone.
+              finished = {r.get("tool") for r in results if not r.get("error")}
+              held = {c["id"] for c, m in old
+                      if m.get("k") not in current and m.get("tool") not in finished}
               new = [s for s in survivors if s[3] not in keep]
               # GitHub refuses a whole review if one comment is off the diff (a line
               # the diff truncates, or a file too large for a patch).
@@ -334,7 +340,7 @@ jobs:
                   if ok is not None:
                       off = [s for s in new if (s[2].get("file"), s[2].get("line")) not in ok]
                       new = [s for s in new if (s[2].get("file"), s[2].get("line")) in ok]
-              posted = new[:max(0, max_comments - len(keep))]
+              posted = new[:max(0, max_comments - len(keep) - len(held))]
               unposted = new[len(posted):] + off
 
               if survivors:
@@ -375,7 +381,8 @@ jobs:
               elif keep:
                   say(f"No new review: the {len(keep)} comment(s) from an earlier run still apply.")
 
-              stale = [c for c, m in old if m.get("k") not in keep or keep[m["k"]]["id"] != c["id"]]
+              stale = [c for c, m in old if c["id"] not in held
+                       and (m.get("k") not in keep or keep[m["k"]]["id"] != c["id"])]
               for c in stale:
                   try:
                       gh(f"repos/{repo}/pulls/comments/{c['id']}", "--method", "DELETE")

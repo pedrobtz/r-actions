@@ -22,13 +22,13 @@ import glob, os, re, sys, yaml
 # Workflows that compile the package and so must let a caller build it in
 # parallel. lto and rchk are here because they had no `env` before v1.60.0.
 MUST = {"coverage.yml", "cran-special.yml", "gctorture.yml", "lto.yml",
-        "r-cmd-check.yml", "rchk.yml", "sanitizers.yml", "threadcheck.yml",
-        "valgrind.yml"}
+        "r-cmd-check.yml", "r-mutation.yml", "rchk.yml", "sanitizers.yml",
+        "threadcheck.yml", "valgrind.yml"}
 # A step that builds or loads the package itself. Comment lines are dropped
 # before matching, so a step that only mentions R CMD check is not one.
 BUILD = re.compile(r"R CMD (INSTALL|check)\b|rcmdcheck::rcmdcheck|"
                    r"covr::package_coverage|testthat::test_local|"
-                   r"pkgload::load_all|devtools::|"
+                   r"pkgload::load_all|devtools::|mutator::mutate_package|"
                    r"r-lib/actions/check-r-package@")
 # rchk builds inside its container; its other docker runs only read the image.
 CONTAINER_BUILD = {("rchk.yml", "rchk"): "Run rchk in Docker"}

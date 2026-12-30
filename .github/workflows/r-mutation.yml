@@ -22,7 +22,7 @@
 #       needs: [r-mutation]
 #       permissions:
 #         pull-requests: write
-#       uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@v1
+#       uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@<sha> # pinned: it writes
 #       with:
 #         results: ${{ toJSON(needs.*.outputs.mutants) }}
 #
@@ -134,6 +134,41 @@ on:
         type: string
         required: false
         default: ""
+      env:
+        description: >
+          Extra environment variables for mutator's build of the package and
+          its test runs, one NAME=VALUE per line, as coverage.yml takes them:
+          MAKEFLAGS=-j4 to compile in parallel, or a variable that turns on a
+          test path the package normally skips. Lines starting with # are
+          ignored. They are set before mutator compiles the package.
+
+          Do not put secrets here: workflow inputs are not masked in logs.
+        type: string
+        required: false
+        default: ""
+      pr-mutation-minutes:
+        description: >
+          How many minutes the mutation step may take, compiling the package,
+          its unmutated run and the mutants together. Past them mutator is
+          stopped and the `mutants` output says so in its `error`, without
+          failing the job: mutation is reported, never gated. 0 sets no
+          limit beyond the job's.
+        type: number
+        required: false
+        default: 8
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels. The job runs on pull requests only, so this is its cap.
+          0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         type: number
         required: false
@@ -437,7 +472,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     outputs:
       mutants: ${{ steps.result.outputs.mutants }}
     env:
@@ -506,10 +541,28 @@ jobs:
             github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0
             ${{ inputs.extra-packages }}
 
+      # Before mutator compiles the package, so a MAKEFLAGS=-j4 reaches it.
+      - name: Apply caller environment
+        if: steps.base.outputs.skip == 'false' && inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+
+      # The budget stops R outright, so nothing is written; the result step
+      # then says the budget was spent.
       - name: Mutate the changed lines
         id: mutate
         if: steps.base.outputs.skip == 'false' && steps.setup-deps.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: ${{ inputs.pr-mutation-minutes > 0 && inputs.pr-mutation-minutes || inputs.timeout-minutes }}
         shell: Rscript {0}
         env:
           PKG: .
@@ -522,6 +575,7 @@ jobs:
           EXCLUDE: ${{ inputs.exclude }}
           MAX_MUTANTS: ${{ inputs.max-mutants }}
           TIMEOUT: ${{ inputs.mutant-timeout }}
+          STARTED: ${{ runner.temp }}/r-mutation.start
         run: |
           # Diff-scoped mutation testing of a package's R code with mutator: at most
           # one mutant per changed line, arid code skipped, chosen before any test runs.
@@ -542,6 +596,10 @@ jobs:
           #   CORES          parallel workers (default: detected)
           #   TIMEOUT        seconds per mutant; empty lets mutator calibrate
           #   DRY_RUN        "true": select and write OUT, run no test
+          #   STARTED        a file to write the start time to, in seconds (optional)
+          if (nzchar(Sys.getenv("STARTED"))) {
+            writeLines(format(as.integer(Sys.time())), Sys.getenv("STARTED"))
+          }
           lines_of <- function(name, default = character()) {
             v <- Sys.getenv(name, "")
             if (!nzchar(trimws(v))) return(default)
@@ -1001,10 +1059,18 @@ jobs:
           SETUP_R: ${{ steps.setup-r.outcome }}
           SETUP_DEPS: ${{ steps.setup-deps.outcome }}
           MUTATE: ${{ steps.mutate.outcome }}
+          BUDGET: ${{ inputs.pr-mutation-minutes }}
+          STARTED: ${{ runner.temp }}/r-mutation.start
         run: |
           set -u
           if [ -s "$OUT" ] && json=$(jq -c . "$OUT" 2>/dev/null); then :; else
             why="the mutation step ended ${MUTATE:-skipped}"
+            # A step stopped by its timeout ends `failure` too; the time it
+            # took tells the two apart.
+            if [ "${MUTATE:-}" = failure ] && [ "${BUDGET:-0}" -gt 0 ] && [ -s "$STARTED" ] &&
+               [ $(( $(date +%s) - $(cat "$STARTED") )) -ge $(( BUDGET * 60 - 5 )) ]; then
+              why="the mutation step ran past its ${BUDGET}-minute budget (pr-mutation-minutes) and was stopped"
+            fi
             [ "$SETUP_DEPS" = success ] || why="the R packages could not be installed (${SETUP_DEPS:-skipped})"
             [ "$SETUP_R" = success ] || why="R could not be installed (${SETUP_R:-skipped})"
             json=$(jq -cn --arg e "$why" '{tool: "mutator", mutants: [], error: $e}')

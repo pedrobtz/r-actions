@@ -109,6 +109,36 @@ if has select || has review; then
   choose "$d4" ARID=''
   check "$d4/mull-mutants.json" 'd["arid"] == [] and [m["line"] for m in d["mutants"]] == [10, 16, 17, 22, 27, 28]' \
     "select: an empty arid list skips nothing"
+
+  # The pull-request budget stopped mull-runner before the second binary: the
+  # lines it would have mutated are missing, so the result must say it is
+  # incomplete, or the review reads them as no longer mutated.
+  d5="$work/select-5"; mkdir -p "$d5"; cp -R "$d/src" "$d5/"; sed "s#@WS@#$d5#" "$fx/mull-report.txt" > "$d5/mull.log"
+  echo "ctest/second: not run, the 8-minute pull-request budget (pr-mutation-minutes) was spent" > "$d5/mull.budget"
+  choose "$d5"
+  check "$d5/mull-mutants.json" 'd["error"] and "pr-mutation-minutes" in d["error"] and "ctest/second" in d["error"] and len(d["mutants"]) == 3' \
+    "select: a run the budget cut short keeps what it found and says it is incomplete"
+
+  # Both mutation jobs stay inside the pull-request budgets: the job capped
+  # by pr-timeout-minutes, and the mutation itself by pr-mutation-minutes.
+  python3 - "$root/.github/workflows" > "$work/budgets.txt" <<'PY' || true
+import sys, yaml
+wf = sys.argv[1]
+for name, step in (("mutation.yml", "run"), ("r-mutation.yml", "mutate")):
+    w = yaml.safe_load(open(f"{wf}/{name}"))
+    inputs = w[True]["workflow_call"]["inputs"]
+    job = w["jobs"]["mutation"]
+    ok = (inputs.get("pr-timeout-minutes", {}).get("default") == 15
+          and "inputs.pr-timeout-minutes" in str(job.get("timeout-minutes"))
+          and inputs.get("pr-mutation-minutes", {}).get("default") == 8)
+    s = next(s for s in job["steps"] if s.get("id") == step)
+    ok = ok and "pr-mutation-minutes" in str(s.get("timeout-minutes", "")) + str(s.get("env", {}))
+    print(f"{name} {'ok' if ok else 'missing'}")
+PY
+  for f in mutation.yml r-mutation.yml; do
+    if grep -qx "$f ok" "$work/budgets.txt"; then ok "budgets: $f caps its pull-request job and its mutation"
+    else bad "budgets: $f lacks pr-timeout-minutes (15) or pr-mutation-minutes (8)"; fi
+  done
 fi
 
 # --- review -----------------------------------------------------------------
@@ -243,6 +273,17 @@ if has review; then
   # GitHub refusing the review fails nothing.
   FAIL_POST=1 RESULTS=$(results "$work/mull-1.json" "$(r_result survived)") review refused
   want "$d/summary.md" "Could not post the review comments" "review: a refused review is a summary line"
+
+  # Mull did not finish this time (an install, a build, the budget): its
+  # earlier comments were not re-judged, so they stay. mutator finished,
+  # and its comment still holds.
+  COMMENTS=$(comments_of "$work/review-first/review.json" 101)
+  mull_err='{"tool": "mull", "version": "0.35.0", "mutants": [], "ran": 0, "error": "clang and Mull could not be installed (failure): see the job log", "changed_lines": 12, "arid": [], "seconds": null}'
+  COMMENTS="$COMMENTS" RESULTS=$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$mull_err" "$(r_result survived)") review unfinished
+  grep -q DELETE "$d/calls" && bad "review: a tool that did not finish lost its earlier comments" \
+    || ok "review: a tool that did not finish keeps its earlier comments"
+  want "$d/summary.md" "1 not mutated this time" "review: the unfinished tool's comment is listed as not mutated"
+  unset COMMENTS
 
   # Every mutation job skipped: nothing to do, no call made.
   RESULTS='["", ""]' review skipped
