@@ -25,11 +25,13 @@ on:
         default: 60
       env:
         description: >
-          Extra environment variables for the tests, one NAME=VALUE per
-          line, in both jobs, as sanitizers.yml and valgrind.yml take them:
-          to count a test path a package normally skips, such as zuarrow's
-          ZUARROW_FETCH_FIXTURES (r-actions#75). Lines starting with # are
-          ignored.
+          Extra environment variables for the build and the tests, one
+          NAME=VALUE per line, in both jobs, as sanitizers.yml and
+          valgrind.yml take them: to count a test path a package normally
+          skips, such as zuarrow's ZUARROW_FETCH_FIXTURES (r-actions#75), or
+          to build in parallel with MAKEFLAGS=-j4. Lines starting with # are
+          ignored. Since v1.60.0 the `native` job sets them before its
+          instrumented build too, not only before the tests.
 
           Do not put secrets here: workflow inputs are not masked in logs.
         type: string
@@ -520,6 +522,23 @@ jobs:
         with:
           dependencies: '"all"'
 
+      # Before the instrumented build, so the caller's env reaches it as
+      # well as the tests (MAKEFLAGS=-j4, say). Until v1.60.0 it came after
+      # the build, and reached only the tests (r-actions#179).
+      - name: Apply caller environment
+        if: steps.probe.outputs.skip == 'false' && inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+
       # --coverage is -fprofile-arcs -ftest-coverage plus the link-side
       # -lgcov. -O0 because optimisation rearranges and merges branches until
       # the counts no longer correspond to anything in the source, which is
@@ -567,20 +586,6 @@ jobs:
       # R CMD check itself deliberately: check copies the package elsewhere
       # to test it, and the .gcda counters would accumulate against that copy
       # rather than against the tree gcov is about to read.
-      - name: Apply caller environment
-        if: steps.probe.outputs.skip == 'false' && inputs.env != ''
-        env:
-          CALLER_ENV: ${{ inputs.env }}
-        run: |
-          set -eu
-          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
-            case "$line" in
-              ''|'#'*) continue ;;
-              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
-              *) echo "Ignoring malformed env line: $line" >&2 ;;
-            esac
-          done
-
       - name: Exercise the package
         if: steps.probe.outputs.skip == 'false'
         env:

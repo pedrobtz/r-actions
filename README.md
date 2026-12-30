@@ -467,7 +467,9 @@ To display the badge in your README, add the following line (replacing
 
 `env` passes `NAME=VALUE` lines to the tests of both jobs, so a test path a
 package normally skips is counted too
-([#75](https://github.com/pedrobtz/r-actions/issues/75)).
+([#75](https://github.com/pedrobtz/r-actions/issues/75)). They are set before
+the `native` job's instrumented build as well, so `MAKEFLAGS=-j4` builds it in
+parallel.
 
 #### `fail-under` — a floor on coverage
 
@@ -614,8 +616,9 @@ jobs:
       r-version: devel        # default
       timeout-minutes: 60     # default
       ubsan-compilers: '["clang", "gcc"]'   # default; one leg each
-      env: |                  # extra env for the check step
+      env: |                  # extra env for the install and the check
         MYPKG_SLOW_TESTS=true
+        MAKEFLAGS=-j4
       pre-install: Rscript tools/ci-binaries.R   # default empty; as in r-cmd-check.yml
       allowed-warnings: |     # default empty; as in r-cmd-check.yml
         compiled code
@@ -628,6 +631,13 @@ drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log` and fails
 on any warning not listed; the UBSan report gate is separate and unchanged.
 The `asan` job needs no list: it runs `R CMD check` itself, which fails on an
 ERROR and never on a WARNING.
+
+`env` is set before the package is installed, in every job, so
+`MAKEFLAGS=-j4` builds it in parallel on GitHub's four-core runners. Until
+v1.60.0 it came after the install, which in the `asan` job is most of the job:
+zusmt's ASan legs (OpenSMT and CaDiCaL, about 180 translation units) spent 13
+of their 15 minutes installing on one core
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
 
 #### How this maps to CRAN's checks
 
@@ -1069,6 +1079,18 @@ and fails on any warning not listed. Never list `whether package can be
 installed`: an LTO mismatch is a compiler warning, and that is where the check
 reports it.
 
+`env` passes `NAME=VALUE` lines to the build and the check, as sanitizers.yml's
+does. R CMD INSTALL runs make serially, so a package with a large amount of
+compiled code builds in parallel with `MAKEFLAGS=-j4` (GitHub's Linux runners
+have four cores); zusmt's lto took 11.2 minutes without it
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
+
+```yaml
+    with:
+      env: |                  # default empty
+        MAKEFLAGS=-j4
+```
+
 ### `gctorture.yml` — GC Torture
 
 Runs the test suite under R-release with `gctorture2()`, forcing a garbage
@@ -1239,6 +1261,19 @@ jobs:
     uses: pedrobtz/r-actions/.github/workflows/rchk.yml@v1
     with:
       fail-on-findings: true
+```
+
+`env` passes `NAME=VALUE` lines into the rchk container, through
+`docker run --env-file`, so they reach the dependency installs, the bitcode
+build and rchk itself. The image builds serially, and zusmt's run took 13 of
+its 14.2 minutes building OpenSMT and CaDiCaL on one core; `MAKEFLAGS=-j4` uses
+all four of a GitHub runner's cores
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
+
+```yaml
+    with:
+      env: |                  # default empty
+        MAKEFLAGS=-j4
 ```
 
 #### A baseline, so the gate survives its first false positive
