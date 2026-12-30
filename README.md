@@ -287,6 +287,14 @@ a package they do not carry, is built from source there too.
 installs the package's dependencies, so a caller can put in a binary first.
 pak keeps an installed package that satisfies `DESCRIPTION` (`upgrade =
 FALSE`), and the install that follows leaves it alone.
+It runs where that install looks: in the containers that cache their
+dependencies (`container-cache`), after the job's library is prepared and
+restored from the cache, with `R_LIBS` pointing at it, so a plain
+`install.packages()` puts the binary in that library, the restore cannot
+overwrite it, and the cache saves it with the rest. v1.59.0 ran it before
+`R_LIBS` was set, and the binary went to the user library, where pak did not
+count it (#182); install into the default library and it lands in the right
+place in every job.
 [cran.r-universe.dev](https://docs.r-universe.dev/install/binaries.html)
 builds Linux binaries of CRAN's releases for R-release and R-devel, on the
 runners' `noble` among others:
