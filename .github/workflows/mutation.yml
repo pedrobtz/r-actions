@@ -106,6 +106,53 @@ on:
         type: number
         required: false
         default: 30000
+      artifact-name:
+        description: >
+          The name of the uploaded artifact (mull.log, survivors.txt,
+          killed.txt). Give each job its own when a workflow calls this more
+          than once: with the default, every job's upload is called
+          `mutation` and all but one are lost (zukomp's `mutation`,
+          `mutation-rest` and `mutation-archive`, r-actions#179).
+        type: string
+        required: false
+        default: mutation
+      pr-mutate:
+        description: >
+          What a pull request mutates, whatever its labels. `changed`, the
+          default, mutates only the source files the pull request changes
+          that `include` and `exclude` would mutate anyway; when it changes
+          none, the job builds with Mull and runs each test binary once,
+          unmutated, which still proves the build Mull reads and the tests
+          that kill its mutants. `all` mutates what a schedule does. A
+          schedule and a manual dispatch always mutate everything `include`
+          and `exclude` allow.
+        type: string
+        required: false
+        default: changed
+      pr-mutation-minutes:
+        description: >
+          On a pull request, how many minutes mull-runner may take. Past
+          them it is stopped with a warning, not a failure -- mutation is
+          reported, never gated -- and the full set is left to the
+          schedule. 0 sets no limit beyond the job's.
+        type: number
+        required: false
+        default: 8
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         type: number
         required: false
@@ -407,7 +454,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -439,6 +486,14 @@ jobs:
 
       # The plugin reads its configuration at compile time, from the file
       # MULL_CONFIG names, so the filters are decided before the build.
+      #
+      # On a pull request with `pr-mutate: changed`, the include list becomes
+      # the changed sources that the caller's own lists would mutate,
+      # matched as the workspace path (Mull matches the path as compiled,
+      # which may carry a ctest/../ the workspace path lacks), so a pull
+      # request mutates what it changed in minutes. zukomp's codec set took
+      # 2.5 hours on a `full-ci` pull request (r-actions#179). With nothing
+      # left the run is build-only.
       - name: Configure and build
         env:
           INCLUDE: ${{ inputs.include }}
@@ -446,8 +501,47 @@ jobs:
           MUTATORS: ${{ inputs.mutators }}
           TIMEOUT: ${{ inputs.mutant-timeout }}
           BUILD: ${{ inputs.build }}
+          PR_MUTATE: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-mutate || 'all' }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -eu
+          case "${PR_MUTATE:-all}" in
+            all) ;;
+            changed)
+              # Does any regular expression in list $1 match path $2?
+              matches() {
+                printf '%s\n' "$1" | sed '/^$/d' | while IFS= read -r re; do
+                  if printf '%s\n' "$2" | grep -qE -- "$re"; then echo hit; break; fi
+                done | grep -q hit
+              }
+              # Anything short of a list of changed files mutates everything.
+              if changed=$(gh api "repos/$REPO/compare/$BASE...$HEAD" --jq '.files[]?.filename' 2>/dev/null); then
+                keep=""
+                while IFS= read -r f; do
+                  case "$f" in *.c|*.cc|*.cpp|*.cxx|*.C) ;; *) continue ;; esac
+                  [ -f "$f" ] || continue
+                  path="${GITHUB_WORKSPACE}/${f}"
+                  if [ -n "$INCLUDE" ] && ! matches "$INCLUDE" "$path"; then continue; fi
+                  if [ -n "$EXCLUDE" ] && matches "$EXCLUDE" "$path"; then continue; fi
+                  re=".*/$(printf '%s' "$f" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$"
+                  keep="${keep}${re}"$'\n'
+                done <<< "$changed"
+                if [ -n "$keep" ]; then
+                  INCLUDE=$keep
+                  echo "A pull request: mutating the changed sources only (pr-mutate: changed):"
+                  printf '%s' "$INCLUDE"
+                else
+                  echo "A pull request that changes no source to mutate: building with Mull and running the tests unmutated (pr-mutate: changed)."
+                  echo "MUTATION_BUILD_ONLY=true" >> "$GITHUB_ENV"
+                fi
+              else
+                echo "Could not list the changed files, so everything is mutated."
+              fi ;;
+            *) echo "::error::pr-mutate is '${PR_MUTATE}'; give changed or all"; exit 1 ;;
+          esac
           cfg="$RUNNER_TEMP/mull.yml"
           {
             echo "timeout: ${TIMEOUT}"
@@ -475,20 +569,53 @@ jobs:
       - name: Run the mutants
         env:
           TESTS: ${{ inputs.tests }}
+          # Minutes, for every binary together; 0 sets no limit.
+          BUDGET: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-mutation-minutes || 0 }}
         run: |
           set -eu
           : > "$RUNNER_TEMP/mull.log"
+          deadline=0
+          [ "${BUDGET:-0}" -le 0 ] || deadline=$(( $(date +%s) + BUDGET * 60 ))
           for t in $TESTS; do
             [ -x "$t" ] || { echo "::error::$t is not an executable the build produced"; exit 1; }
+            if [ "${MUTATION_BUILD_ONLY:-}" = true ]; then
+              echo "::group::$t, unmutated"
+              "./$t" || { echo "::error::$t fails unmutated, so no mutant could be judged"; exit 1; }
+              echo "::endgroup::"
+              continue
+            fi
+            limit=()
+            if [ "$deadline" -gt 0 ]; then
+              left=$(( deadline - $(date +%s) ))
+              if [ "$left" -le 0 ]; then
+                echo "::warning::the ${BUDGET}-minute pull-request budget (pr-mutation-minutes) was spent before $t; the schedule mutates it"
+                continue
+              fi
+              limit=(timeout "$left")
+            fi
             echo "::group::mull-runner $t"
-            "$MULL_RUNNER" --ide-reporter-show-killed "$t" 2>&1 | tee -a "$RUNNER_TEMP/mull.log" || true
+            status=0
+            "${limit[@]}" "$MULL_RUNNER" --ide-reporter-show-killed "$t" > >(tee -a "$RUNNER_TEMP/mull.log") 2>&1 || status=$?
             echo "::endgroup::"
+            if [ "$status" -eq 124 ]; then
+              echo "::warning::mull-runner $t ran past the ${BUDGET}-minute pull-request budget (pr-mutation-minutes) and was stopped; the schedule mutates everything"
+            fi
           done
           cp "$RUNNER_TEMP/mull.log" mull.log
 
       - name: Report the survivors
+        env:
+          ARTIFACT: ${{ inputs.artifact-name }}
         run: |
           set -eu
+          if [ "${MUTATION_BUILD_ONLY:-}" = true ]; then
+            {
+              echo "## Mutation testing"
+              echo
+              echo "Build-only: this pull request changes no source that \`include\` and \`exclude\` would mutate. The build with Mull and the unmutated tests passed; the schedule mutates everything."
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           root="$GITHUB_WORKSPACE/"
           # Paths repository-relative, so the report reads the same anywhere.
           grep -E ': warning: Survived:' mull.log | sed "s#^${root}##" | sort -u > survivors.txt || true
@@ -515,7 +642,7 @@ jobs:
             echo "### Survivors"
             echo
             echo "Each is a change to the code that no test noticed. Up to 200 here;"
-            echo "all of them are in \`survivors.txt\` in the \`mutation\` artifact."
+            echo "all of them are in \`survivors.txt\` in the \`${ARTIFACT:-mutation}\` artifact."
             echo
             echo '```'
             sed 's/: warning: Survived:/:/' survivors.txt | head -200
@@ -527,7 +654,7 @@ jobs:
         continue-on-error: true
         if: always()
         with:
-          name: mutation
+          name: ${{ inputs.artifact-name }}
           path: |
             mull.log
             survivors.txt

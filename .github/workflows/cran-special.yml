@@ -46,6 +46,21 @@ on:
         type: string
         required: false
         default: release
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: >
           Job timeout in minutes, for each job. rcnst is the one that can
@@ -68,6 +83,23 @@ on:
         type: string
         required: false
         default: ""
+      pr-test-minutes:
+        description: >
+          On a pull request, whatever its labels, how many minutes rcnst's
+          tests may run. R CMD check then runs with --no-tests, and the
+          testthat files run one after another under the same constants
+          checking, the files the pull request touches first, until the
+          budget is spent; the file running then may finish, or is stopped
+          two minutes past the budget. The step summary
+          lists what ran. A schedule and a manual dispatch run the whole
+          suite inside R CMD check. 0 runs the whole suite on a pull request
+          too. The same input, with the same rules, as valgrind.yml's.
+
+          rcnst's tests took zucbor 11 of its 14 minutes on a `full-ci` pull
+          request (r-actions#179). rlibro and vnu are unchanged.
+        type: number
+        required: false
+        default: 5
       allowed-warnings:
         description: >
           R CMD check warnings that are known, understood, and not to fail
@@ -432,7 +464,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
@@ -493,13 +525,52 @@ jobs:
             esac
           done
 
+      # A pull request's tests run under a budget (`pr-test-minutes`); the
+      # step after the check runs them. The same script as valgrind.yml's.
+      - name: Decide the test budget
+        id: budget
+        if: steps.src.outputs.has-src == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BUDGET: ${{ inputs.pr-test-minutes }}
+        run: |
+          # Zero runs the whole check, tests included, as on every other event.
+          set -eu
+          budget=0
+          case "$EVENT" in
+            pull_request|pull_request_target)
+              if [ "$PR_BUDGET" -le 0 ]; then
+                echo "pr-test-minutes is 0: the whole suite runs."
+              elif [ ! -f tests/testthat.R ] || ! ls tests/testthat 2>/dev/null | grep -qE '^test.*\.[rR]$'; then
+                echo "No testthat suite to budget: the whole check runs."
+              elif ls tests | grep -vxE 'testthat|testthat\.R' | grep -qE '\.([Rr]|Rin)$'; then
+                echo "tests/ holds scripts beside testthat.R, which only R CMD check runs: the whole check runs."
+              elif grep -vE '^[[:space:]]*(#|$)' tests/testthat.R \
+                     | sed -E 's/requireNamespace\([^)]*\)//g' \
+                     | sed -E 's/^[[:space:]]*(library|require|suppressPackageStartupMessages|test_check)\(.*$//' \
+                     | sed -E 's/if//g; s/[][(){}&|![:space:]]//g' | grep -q .; then
+                # Anything else in testthat.R -- an option, an environment variable --
+                # would be missing from a run that does not go through it. Loading
+                # packages, test_check() and an `if (requireNamespace(...))` guard
+                # around them, the nosuggests shape, are all it may hold.
+                echo "tests/testthat.R does more than load packages and call test_check(): the whole check runs."
+              else
+                budget=$PR_BUDGET
+                echo "A pull request: the tests run file by file for ${budget} minutes (pr-test-minutes); the schedule and a dispatch run them all."
+              fi ;;
+          esac
+          echo "budget=${budget}" >> "$GITHUB_OUTPUT"
+
       - name: Run R CMD check with constants checking
         if: steps.src.outputs.has-src == 'true'
         shell: Rscript {0}
+        env:
+          RA_NO_TESTS: ${{ steps.budget.outputs.budget != '0' && 'true' || '' }}
         run: |
           if (Sys.getenv("_R_CHECK_CRAN_INCOMING_", "") == "") Sys.setenv("_R_CHECK_CRAN_INCOMING_" = "false")
           rcmdcheck::rcmdcheck(
-            args = c("--no-manual", "--as-cran"),
+            args = c("--no-manual", "--as-cran",
+                     if (nzchar(Sys.getenv("RA_NO_TESTS"))) "--no-tests"),
             build_args = c("--no-manual"),
             error_on = ${{ inputs.allowed-warnings == '' && '"warning"' || '"error"' }},
             check_dir = "check"
@@ -565,6 +636,133 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
+      # The job's R_COMPILE_PKGS, R_JIT_STRATEGY and R_CHECK_CONSTANTS reach
+      # this R as they reach R CMD check's. Its output is
+      # check/pr-tests/tests.Rout, which the finding step below reads.
+      - name: Run the tests with constants checking, within the budget
+        id: pr-tests
+        if: ${{ !cancelled() && steps.src.outputs.has-src == 'true' && steps.budget.outputs.budget != '0' }}
+        shell: bash
+        env:
+          BUDGET: ${{ steps.budget.outputs.budget }}
+          R_WRAP: ""
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          # The suite, one test file after another in a single R process, until the
+          # budget is spent. R CMD check ran with --no-tests, so this is the only test
+          # run; it uses the package R CMD check installed under check/. The files a
+          # pull request touches come first, with the test-<name>.R of every R/ or
+          # src/ file it touches; the rest follow in an order that rotates with the
+          # run number, so successive pushes reach different files. A file is started
+          # only while budget remains, and the last one started runs to its end.
+          set -u
+          shopt -s nullglob
+          lib=""
+          for d in check/*.Rcheck; do lib=$d; done
+          pkg=$(basename "${lib:-none}" .Rcheck)
+          if [ -z "$lib" ] || [ ! -d "$lib/$pkg" ]; then
+            echo "::error::no package installed under check/*.Rcheck; the check did not get that far"
+            exit 1
+          fi
+
+          all=$(cd tests/testthat && ls | grep -E '^test.*\.[rR]$' | LC_ALL=C sort)
+          n=$(printf '%s\n' "$all" | grep -c . || true)
+
+          changed=""
+          if [ -n "${BASE:-}" ] && [ -n "${HEAD:-}" ]; then
+            changed=$(gh api "repos/$REPO/compare/$BASE...$HEAD" --jq '.files[]?.filename' 2>/dev/null || true)
+          fi
+          related() {
+            while IFS= read -r f; do
+              case "$f" in
+                tests/testthat/*) b=${f#tests/testthat/} ;;
+                R/*|src/*) b=${f##*/}; b="test-${b%.*}.R" ;;
+                *) continue ;;
+              esac
+              printf '%s\n' "$all" | grep -xF -- "$b" || true
+            done | awk '!seen[$0]++'
+          }
+          first=$(printf '%s\n' "$changed" | related)
+
+          rest=$(printf '%s\n' "$all" | grep -vxF -f <(printf '%s\n' "$first" | grep .) 2>/dev/null || printf '%s\n' "$all")
+          [ -n "$first" ] || rest=$all
+          k=$(printf '%s\n' "$rest" | grep -c . || true)
+          if [ "$k" -gt 0 ]; then
+            shift=$(( ${RUN_NUMBER:-0} % k ))
+            rest=$( { printf '%s\n' "$rest" | tail -n +$((shift + 1)); printf '%s\n' "$rest" | head -n "$shift"; } | grep . )
+          fi
+          mkdir -p check/pr-tests
+          { printf '%s\n' "$first"; printf '%s\n' "$rest"; } | grep . > check/pr-tests/order.txt
+          : > check/pr-tests/manifest.tsv
+
+          cat > check/pr-tests/run.R <<'RUNNER'
+          a <- commandArgs(TRUE)
+          pkg <- a[[1]]; deadline <- as.numeric(a[[3]])
+          .libPaths(c(normalizePath(a[[2]]), .libPaths()))
+          failed <- character()
+          for (f in readLines("check/pr-tests/order.txt")) {
+            if (as.numeric(Sys.time()) >= deadline) break
+            t0 <- Sys.time()
+            res <- tryCatch(
+              testthat::test_file(file.path("tests/testthat", f), package = pkg,
+                                  load_package = "installed", reporter = "summary"),
+              error = function(e) { message("Error in ", f, ": ", conditionMessage(e)); NULL })
+            df <- if (is.null(res)) NULL else as.data.frame(res)
+            bad <- is.null(df) || any(df$failed > 0) || any(df$error)
+            cat(sprintf("%s\t%s\t%.0f\n", f, if (bad) "FAIL" else "ok",
+                        as.numeric(difftime(Sys.time(), t0, units = "secs"))),
+                file = "check/pr-tests/manifest.tsv", append = TRUE)
+            if (bad) failed <- c(failed, f)
+          }
+          if (length(failed)) {
+            message("Failed: ", paste(failed, collapse = ", "))
+            quit(status = 1)
+          }
+          RUNNER
+
+          deadline=$(( $(date +%s) + BUDGET * 60 ))
+          # The last file started may run past the deadline, by two minutes at
+          # most: then it is stopped. One file can be most of a suite --
+          # zucbor's test-msgpack-decode.R ran 9 minutes under rcnst on the
+          # trial -- and the job still has to fit a pull request's ten.
+          status=0
+          # shellcheck disable=SC2086
+          timeout -k 30 $(( BUDGET * 60 + 120 )) R $R_WRAP --vanilla --no-echo -f check/pr-tests/run.R \
+            --args "$pkg" "$lib" "$deadline" > check/pr-tests/tests.Rout 2>&1 || status=$?
+          cat check/pr-tests/tests.Rout
+
+          ran=$(grep -c . check/pr-tests/manifest.tsv || true)
+          if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            # Killed mid-file: its leak summary would be noise, so the output is kept
+            # apart from the .Rout files the scan reads. What it printed before is
+            # still in the log above.
+            mv check/pr-tests/tests.Rout check/pr-tests/tests.Rout.partial
+            echo "::warning::the test run was stopped $(( BUDGET + 2 )) minutes in, inside a file; its findings up to there are in the log, and its leak summary is not read"
+          fi
+          {
+            echo "### Tests under the pull request's ${BUDGET}-minute budget"
+            echo
+            echo "${ran} of ${n} test file(s) ran. The schedule and a dispatch run them all."
+            echo
+            echo "| File | Result | Seconds |"
+            echo "|:--|:--|--:|"
+            awk -F'\t' '{ printf "| `%s` | %s | %s |\n", $1, $2, $3 }' check/pr-tests/manifest.tsv
+            left=$(tail -n +$((ran + 1)) check/pr-tests/order.txt | paste -sd ' ' -)
+            [ -z "$left" ] || { echo; echo "Not reached: ${left}"; }
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$status" -ne 0 ] && [ "$status" -ne 124 ] && [ "$status" -ne 137 ]; then
+            echo "::error::a test file failed; see the log above"
+            exit 1
+          fi
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::no test file ran"
+            exit 1
+          fi
+
       # A corrupted constant ends R with "Fatal error: compiler constants were
       # modified", which R CMD check reports as an ordinary test or example
       # ERROR -- the step above already turns that into a red job. This names
@@ -613,7 +811,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
@@ -763,7 +961,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
 

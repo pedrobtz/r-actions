@@ -457,6 +457,42 @@ jobs:
           /tmp/sweep/bin/pip install --quiet pyyaml
           PATH="/tmp/sweep/bin:$PATH" bash tests/check-alloc-sweep.sh
 
+  pr-tests:
+    name: a pull request's tests stop at the budget and still fail on a failure
+    # The budget is what keeps valgrind and rcnst under ten minutes on a
+    # pull request; a run that stopped early and called it a pass, or
+    # passed a failing file, would hide what those jobs exist to find.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          use-public-rspm: true
+      - name: Install testthat
+        run: Rscript -e 'install.packages("testthat")'
+      - name: Run the budget and test steps on a fixture package
+        run: |
+          python3 -m venv /tmp/pr-tests
+          /tmp/pr-tests/bin/pip install --quiet pyyaml
+          PATH="/tmp/pr-tests/bin:$PATH" bash tests/check-pr-tests.sh
+
+  pak-retry:
+    name: container installs retry a failed download, from P3M first
+    # A container leg that gave up on one flaky download cost a whole rerun,
+    # five packages on 2026-12-30 (#106).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the install step against a stub Rscript
+        run: |
+          python3 -m venv /tmp/pak-retry
+          /tmp/pak-retry/bin/pip install --quiet pyyaml
+          PATH="/tmp/pak-retry/bin:$PATH" bash tests/check-pak-retry.sh
+
   major-tag:
     name: v1 tracks the newest release
     # Tags do not move on a pull request, so this would only ever report the

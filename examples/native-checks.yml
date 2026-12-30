@@ -21,6 +21,11 @@ concurrency:
 # containers, valgrind and cran-special. lto, rchk and analyzers take minutes
 # either way and run on every push. gctorture has its own caller,
 # gctorture.yml, with step 100 on a schedule.
+#
+# `full-ci` runs all of them on a pull request, each within its pull-request
+# budget (README, "Pull-request budgets"): valgrind's and rcnst's tests for
+# 5 minutes, a 15-minute job limit. The schedule and a dispatch run them in
+# full.
 jobs:
   sanitizers:
     uses: pedrobtz/r-actions/.github/workflows/sanitizers.yml@v1

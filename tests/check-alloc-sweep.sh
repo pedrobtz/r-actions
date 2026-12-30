@@ -46,4 +46,26 @@ rc=$(sweep '^ 1: (grepl?|sub)\(')
 check "a base-R crash alone passes" '[ "$rc" = 0 ] && grep -q "^foreign=1$" "$work/out"'
 rc=$(sweep '')
 check "with no pattern, every crash fails" '[ "$rc" = 1 ]'
+
+# A pull request's budget samples the range: 1 minute at 1 s a run fits 60
+# of 100 positions, so every second one is failed, spread over all 100, and
+# min-target-hits is scaled to the share swept.
+cat > "$work/workload.sh" <<'W'
+echo "hit $ALLOC_FAIL_AT"
+W
+pr_sweep() {   # pr_sweep BUDGET MIN_HITS
+  ( cd "$work" && rm -f crashes.txt foreign.txt silent.txt out.* "$work/out" && \
+    env GITHUB_WORKSPACE="$work" GITHUB_OUTPUT="$work/out" GITHUB_STEP_SUMMARY="$work/summary" \
+      RUN_COMMAND="sh $work/workload.sh" EXPECT="" TARGET="^hit" IGNORE="" MIN_HITS="$2" \
+      START=1 END=100 FLOOR=0 TOTAL=0 RUN_MS=1000 PR_BUDGET="$1" bash "$work/sweep.sh" > "$work/log" 2>&1; echo $? )
+}
+rc=$(pr_sweep 1 90)
+check "a pull request sweeps every second position" '[ "$rc" = 0 ] && grep -q "^checked=50$" "$work/out"'
+check "the sample is spread over the whole range" 'grep -q "every 2 within 1 minutes" "$work/log"'
+check "min-target-hits is scaled to the sample" 'grep -q "scaled to 45 " "$work/log"'
+rc=$(pr_sweep 0 90)
+check "with no budget every position is swept" '[ "$rc" = 0 ] && grep -q "^checked=100$" "$work/out"'
+echo 'echo miss' > "$work/workload.sh"
+rc=$(pr_sweep 1 90)
+check "a scaled floor still fails a sweep that misses it" '[ "$rc" = 1 ]'
 exit $failed

@@ -19,21 +19,20 @@ concurrency:
 permissions:
   contents: read
 
-# Pull requests and pushes run the wide quick-step under a 10-minute budget;
-# past it the check fails. The schedule and a manual dispatch run step 100,
-# the sensitive setting, which still takes the longest of any check: dispatch
-# it on a branch with `gh workflow run gctorture.yml --ref <branch>` before a
-# release, or before merging a change to PROTECTs or finalizers. Pass
-# `step: 20`, R's own recommendation, for a one-off run at the most sensitive
-# setting.
+# Every pull request, `full-ci` included, runs the wide quick-step under a
+# 10-minute test budget (pr-test-timeout-minutes) and a 15-minute job limit
+# (pr-timeout-minutes); past the budget the check fails. The schedule and a
+# manual dispatch run step 100, the sensitive setting, which still takes the
+# longest of any check: dispatch it on a branch with
+# `gh workflow run gctorture.yml --ref <branch>` before a release, or before
+# merging a change to PROTECTs or finalizers. Pass `step: 20`, R's own
+# recommendation, for a one-off run at the most sensitive setting.
 jobs:
   gctorture:
     uses: pedrobtz/r-actions/.github/workflows/gctorture.yml@v1
     with:
-      profile: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'full' || 'quick' }}
-      # Inverted, because `cond && 0 || 10` is always 10: an expression
-      # treats 0 as false.
-      test-timeout-minutes: ${{ (github.event_name != 'schedule' && github.event_name != 'workflow_dispatch') && 10 || 0 }}
+      profile: auto
+      # The schedule's and a dispatch's limit; a pull request's is 15.
       timeout-minutes: 240
 
   # A scheduled failure otherwise notifies only whoever last edited the cron

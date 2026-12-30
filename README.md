@@ -457,6 +457,10 @@ To display the badge in your README, add the following line (replacing
 ![Coverage](https://raw.githubusercontent.com/{owner}/{repo}/gh-pages/badges/coverage.svg)
 ```
 
+`env` passes `NAME=VALUE` lines to the tests of both jobs, so a test path a
+package normally skips is counted too
+([#75](https://github.com/pedrobtz/r-actions/issues/75)).
+
 #### `fail-under` — a floor on coverage
 
 `fail-under: 80` fails the coverage job when the package's coverage (R and
@@ -1020,6 +1024,14 @@ opens. Valgrind writes into the same `.Rout` files as R, so grepping the output
 is the only way, and it is what R-hub's own container scripts do.
 When the job fails, the whole check directory is uploaded as an artifact.
 
+On a pull request the tests run under `pr-test-minutes` (5): R CMD check runs
+with `--no-tests`, still building the package and running the examples and
+vignettes under valgrind, and the testthat files then run one after another
+in a single valgrind process until the budget is spent; see
+[Pull-request budgets](#pull-request-budgets). `env` passes `NAME=VALUE`
+lines to the check and the tests, as sanitizers.yml's does
+([#75](https://github.com/pedrobtz/r-actions/issues/75)).
+
 `allowed-warnings` is [r-cmd-check.yml's](#allowed-warnings--one-warning-excused-the-rest-still-fatal):
 the check warnings that are not to fail the job, one per line. With a list,
 `error_on` drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log`
@@ -1137,9 +1149,12 @@ memory safety cost this job a great deal and tell it nothing.
 Step 100 on every merge is still the slowest job each time. Another
 split runs a wide step under a short budget on every pull request and push,
 and step 100 on a schedule, or by hand before a release.
-[`examples/gctorture.yml`](examples/gctorture.yml) does that: `quick` with
-`test-timeout-minutes: 10` on pushes and pull requests, `full` on `schedule`
-and `workflow_dispatch`, daily while in active development and weekly after.
+[`examples/gctorture.yml`](examples/gctorture.yml) does that with
+`profile: auto`: a pull request, `full-ci` included, runs `quick-step` under
+`pr-test-timeout-minutes` (10), and `schedule` and `workflow_dispatch` run
+`step`, daily while in active development and weekly after. Until v1.59.0
+`auto` meant step 100 on a `full-ci` pull request, and the example carried a
+hand-written profile expression to avoid it; that expression still works.
 
 `gh workflow run gctorture.yml --ref <branch>` runs step 100 on a branch:
 before a release, and before merging a change to `PROTECT`s or finalizers.
@@ -2089,7 +2104,12 @@ test directories. `mutators` picks Mull's mutators, and the default is Mull's
 own set. The summary has a per-file table of killed and surviving mutants
 and the first 200 survivors; the `mutation` artifact has them all.
 
-It is slow, so call it on a schedule or by dispatch. It is reported, never
+It is slow, so call it on a schedule or by dispatch. On a pull request,
+`pr-mutate: changed` (the default) mutates only the sources it changes, or
+builds with Mull and runs the tests unmutated when it changes none, and
+`pr-mutation-minutes` (8) stops mull-runner with a warning. A workflow that
+calls this more than once gives each job its own `artifact-name`, or every
+upload is called `mutation` and all but one are lost. It is reported, never
 gated. Some survivors are equivalent mutants that change nothing observable,
 and an allocation-failure branch survives unless the tests inject failures.
 Read the list for statements nothing checks.
@@ -2429,6 +2449,11 @@ base, not the branch alone. Across three packages that second run was 28 to
 | `valgrind.yml` | skipped | runs |
 | `cran-special.yml` | skipped | `rcnst`, `rlibro` and `vnu` |
 
+The profile chooses which checks and legs run; how long each may take on a
+pull request is the [pull-request budget](#pull-request-budgets), whatever
+the profile. A `full` pull request therefore runs `gctorture.yml` at
+`quick-step` too.
+
 The caller picks the profile, and a caller that passes nothing gets the
 workflow it had before this input existed. `auto` hands the choice to the
 shared gate, [below](#documentation-only-changes), which reads the event and
@@ -2446,8 +2471,10 @@ schedule it weekly. A merge therefore costs nothing, and the full set runs
 where someone asks for it: before a release, or once at the end of a series of
 merges. A pull
 request that touches something the quick set cannot see — a Windows-only code
-path, a Suggests guard — takes the `full-ci` label and runs in full while the
-label stays on. The examples list `labeled` and `unlabeled` among the
+path, a Suggests guard — takes the `full-ci` label and runs every check while
+the label stays on, each within its
+[pull-request budget](#pull-request-budgets). The examples list `labeled` and
+`unlabeled` among the
 `pull_request` types so that adding or removing a label starts a new run. Any
 label starts one, and the concurrency group below cancels the one it replaces.
 Callers that keep a `push:` trigger and want the old behaviour, full on every push to main, can write
@@ -2465,6 +2492,70 @@ full.
 
 Anything other than `quick` runs full, so a typo costs minutes rather than
 coverage.
+
+#### Pull-request budgets
+
+**A pull request gets a pull-request budget whatever its labels.** `full-ci`
+widens *what* runs — `profile: auto` resolves to `full`, so the full
+matrix, the ASan containers, valgrind and cran-special all run — but every
+job stays inside a budget sized for a pull request, aiming at ten minutes. The
+full-strength budgets run on `schedule` and `workflow_dispatch` only, which is
+also how a release commit gets its full run
+(`gh workflow run <caller> --ref <branch>`). Nothing changes on those two
+events.
+
+Before v1.59.0 the label handed a pull request the schedule's budgets, and
+maintainers waited hours on it: zukomp's libFuzzer job took 3 h 32 min on a
+`full-ci` pull request, zucbor's valgrind 43 minutes and its allocation
+sweep 17.5, zuhttp's gctorture at step 100 18
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
+
+| Workflow | On a pull request, `full-ci` included | Input (default; 0 turns it off) |
+|---|---|---|
+| every workflow with a job timeout | the job timeout is the smaller of `timeout-minutes` and this, so a slow or stuck job fails rather than holding the pull request | `pr-timeout-minutes` (15) |
+| `gctorture.yml` | `quick-step`, never `step`, under a test budget that fails red | `pr-test-timeout-minutes` (10) |
+| `fuzz.yml` | at most this many seconds of fuzzing | `pr-max-total-time` (120) |
+| `valgrind.yml` | R CMD check `--use-valgrind --no-tests`, then the testthat files one by one under valgrind until the budget is spent | `pr-test-minutes` (5) |
+| `cran-special.yml` | rcnst the same way; rlibro and vnu unchanged | `pr-test-minutes` (5) |
+| `alloc-failure.yml` | every k-th allocation, k chosen to fit, spread over the whole range; `min-target-hits` scaled to the share swept | `pr-sweep-minutes` (6) |
+| `mutation.yml` | the changed sources only, or build-only when none changed; mull-runner stopped at the budget with a warning | `pr-mutate` (`changed`), `pr-mutation-minutes` (8) |
+| `sanitizers.yml` | each UBSan leg builds the package once, inside R CMD check, and verifies that build | — |
+| `r-cmd-check.yml`, `sanitizers.yml` | the R-hub container legs (`containers`, `asan`) restore their dependencies from the cache, newest entry for the image, R version and DESCRIPTION; a schedule and a dispatch install afresh and save | `container-cache` (true) |
+
+Each budget shortens rather than drops: a pull request still runs every kind
+of check it ran before. What it gives up, and where that goes:
+
+- **valgrind and rcnst** run the files a pull request touches first — the
+  changed `tests/testthat/test-*.R` and the `test-<name>.R` of each changed
+  `R/` or `src/` file — and then the rest in an order that rotates with the
+  run number, so successive pushes reach different files. The step summary
+  lists the files that ran and the ones not reached. A package whose `tests/`
+  holds scripts other than `testthat.R`, or whose `testthat.R` does more than
+  load packages and call `test_check()`, runs its whole suite as before.
+- **alloc-failure** samples positions across the range rather than sweeping
+  its first few, so a pull request still reaches the late allocations.
+- **mutation** on a pull request mutates what it changed, which is the
+  question a pull request asks; the schedule mutates everything.
+- **gctorture**: a finding only step 100 makes lands at the next scheduled
+  run, or the dispatch before a release.
+
+A caller that already chose per event — zukomp, zuhttp and the others that
+pass `github.event_name == 'pull_request' && 15 || 90` and the like — keeps
+working: its pull-request values are already inside the caps, so the caps
+change nothing for it, and those expressions can now be dropped. To keep a
+longer pull-request run for one job, set its input to 0.
+
+#### Container installs: P3M first, retried
+
+The R-hub container legs (`r-cmd-check.yml`'s `containers`, `nosuggests` and
+`nold`, `sanitizers.yml`'s `asan`, `analyzers.yml`) install their
+dependencies from P3M's source repository
+(`https://packagemanager.posit.co/cran/latest`) in place of the image's CRAN
+mirror, and retry an install that failed on a download, up to three times,
+the last from the image's own CRAN. A compile error is not retried.
+On 30 December 2026 clang23 failed in five packages within seconds of asking
+cloud.r-project.org for a version released that day, while the runner legs,
+on P3M, did not ([#106](https://github.com/pedrobtz/r-actions/issues/106)).
 
 #### Cancel what a new push supersedes
 
@@ -2628,7 +2719,7 @@ A label on a pull request can ask for less, or for more:
 
 | Label | Effect on the pull request's runs |
 |---|---|
-| `full-ci` | `profile: auto` resolves to `full`; overrides every label below |
+| `full-ci` | `profile: auto` resolves to `full`, so every check and leg runs, each within its [pull-request budget](#pull-request-budgets); overrides every label below |
 | `ci:docs` | treated as a documentation-only change: every gated job is skipped, `r-cmd-check`'s included; outranks `ci:minimal` |
 | `ci:minimal` | treated as a metadata change: r-cmd-check runs its `quick-runners` legs and every other gated job is skipped |
 | `skip-ci:<workflow>` | every job in that workflow is skipped — `skip-ci:fuzz`, `skip-ci:valgrind`, `skip-ci:r-cmd-check`. The name is the reusable workflow's file name without `.yml`, or the `name` a caller gives `changes.yml` |

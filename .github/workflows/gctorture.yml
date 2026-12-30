@@ -77,6 +77,21 @@ on:
         type: number
         required: false
         default: 500
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: >
           Job timeout in minutes. gctorture2() forces a garbage
@@ -106,6 +121,22 @@ on:
         type: number
         required: false
         default: 0
+      pr-test-timeout-minutes:
+        description: >
+          The test budget on a pull request, whatever its labels: the
+          smaller of this and `test-timeout-minutes` (when that is set)
+          applies there, and the run fails red past it, as under
+          `test-timeout-minutes`. A pull request also always runs at
+          `quick-step`, `full-ci` included; `step` is the schedule's and a
+          dispatch's. 0 turns the pull-request budget off.
+
+          With this, `profile: auto` is safe on its own: a `full-ci` pull
+          request no longer runs the sensitive step under a pull-request
+          budget and fails. The hand-written profile expression that
+          examples/gctorture.yml used to carry is no longer needed.
+        type: number
+        required: false
+        default: 10
       rust:
         description: >
           Install a Rust toolchain before running the suite, for a package
@@ -447,7 +478,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
@@ -500,13 +531,27 @@ jobs:
             esac
           done
 
+      # A pull request runs at `quick-step` whatever its labels, under
+      # `pr-test-timeout-minutes`: `full-ci` made it step 100, which took
+      # zuhttp 18 minutes and zukomp 43 (r-actions#179). The sensitive step
+      # is the schedule's and a dispatch's.
       - name: Run tests under gctorture
+        id: run
         shell: bash
         env:
-          STEP: ${{ needs.changes.outputs.profile == 'quick' && inputs.quick-step || inputs.step }}
+          STEP: ${{ (needs.changes.outputs.profile == 'quick' || startsWith(github.event_name, 'pull_request')) && inputs.quick-step || inputs.step }}
           BUDGET: ${{ inputs.test-timeout-minutes }}
+          PR_BUDGET: ${{ inputs.pr-test-timeout-minutes }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -u
+          case "$EVENT" in
+            pull_request|pull_request_target)
+              if [ "$PR_BUDGET" -gt 0 ] && { [ "$BUDGET" -eq 0 ] || [ "$BUDGET" -gt "$PR_BUDGET" ]; }; then
+                BUDGET=$PR_BUDGET
+              fi ;;
+          esac
+          echo "gctorture at step $STEP; test budget: $([ "$BUDGET" -gt 0 ] && echo "${BUDGET} minutes" || echo none)"
           script=$(mktemp --suffix=.R)
           cat > "$script" <<EOF
           gctorture2(step = $STEP)

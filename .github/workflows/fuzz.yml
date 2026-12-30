@@ -198,6 +198,19 @@ on:
         type: string
         required: false
         default: full
+      pr-max-total-time:
+        description: >
+          The most seconds a pull request fuzzes, whatever its labels:
+          `max-total-time` (or `quick-max-total-time`) when it is smaller,
+          this otherwise. A schedule and a manual dispatch run
+          `max-total-time` in full. 0 turns the cap off.
+
+          `full-ci` resolves `profile: auto` to `full`, which used to hand a
+          pull request the schedule's whole campaign. The cap keeps the
+          label's other effects and the ten-minute pull request together.
+        type: number
+        required: false
+        default: 120
       quick-max-total-time:
         description: >
           `max-total-time` under `profile: quick`. Thirty seconds still runs
@@ -306,6 +319,21 @@ on:
         type: boolean
         required: false
         default: false
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: >
           Minutes before GitHub cancels the fuzz job. It has to cover
@@ -660,7 +688,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     outputs:
       finding: ${{ steps.describe.outputs.finding || steps.triage.outputs.finding }}
       finding-key: ${{ steps.describe.outputs.finding-key || steps.triage.outputs.finding-key }}
@@ -695,12 +723,28 @@ jobs:
       # never saved. A grey "cancelled" is easy to read as noise, and one
       # caller's nightly hour went unrun for ten days that way. Checked
       # before anything is installed, so the mismatch costs seconds.
+      #
+      # A pull request fuzzes for at most `pr-max-total-time`, `full-ci` or
+      # not: the label widens what runs, not how long. The long campaign is
+      # the schedule's and a dispatch's (r-actions#179: zukomp's libFuzzer
+      # job waited 3 h 32 min on a `full-ci` pull request).
       - name: Check the time budget
+        id: budget
         env:
           MAX_TIME: ${{ needs.changes.outputs.profile == 'quick' && inputs.quick-max-total-time || inputs.max-total-time }}
-          TIMEOUT: ${{ inputs.timeout-minutes }}
+          PR_MAX_TIME: ${{ inputs.pr-max-total-time }}
+          TIMEOUT: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -eu
+          case "$EVENT" in
+            pull_request|pull_request_target)
+              if [ "$PR_MAX_TIME" -gt 0 ] && [ "$MAX_TIME" -gt "$PR_MAX_TIME" ]; then
+                echo "A pull request fuzzes ${PR_MAX_TIME}s (pr-max-total-time) in place of ${MAX_TIME}s; the schedule and a dispatch run the full budget."
+                MAX_TIME=$PR_MAX_TIME
+              fi ;;
+          esac
+          echo "max-time=${MAX_TIME}" >> "$GITHUB_OUTPUT"
           margin=600
           if [ $((MAX_TIME + margin)) -gt $((TIMEOUT * 60)) ]; then
             need=$(( (MAX_TIME + margin + 59) / 60 ))
@@ -917,7 +961,7 @@ jobs:
         id: run
         env:
           DICT: ${{ inputs.dictionary }}
-          MAX_TIME: ${{ needs.changes.outputs.profile == 'quick' && inputs.quick-max-total-time || inputs.max-total-time }}
+          MAX_TIME: ${{ steps.budget.outputs.max-time }}
           EMBED_R: ${{ inputs.embed-r }}
           EXTRA: ${{ inputs.libfuzzer-args }}
           KEEP_GOING: ${{ inputs.keep-going }}
