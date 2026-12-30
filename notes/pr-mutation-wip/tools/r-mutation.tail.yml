@@ -1,0 +1,128 @@
+  mutation:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      mutants: ${{ steps.result.outputs.mutants }}
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      R_KEEP_PKG_SOURCE: yes
+    steps:
+      # The pull request's head, not the merge commit GitHub checks out by
+      # default: the review comments go on the lines of its own files.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # The merge base, from the compare API, and that one commit fetched:
+      # the diff the pull request shows, without the history a deep clone
+      # of a package with a vendored library would bring. A pull request
+      # that changes no line under R/ stops here, before R is installed.
+      - name: Find the changed R lines
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -u
+          skip=true sha=""
+          trap 'echo "skip=$skip" >> "$GITHUB_OUTPUT"; echo "sha=$sha" >> "$GITHUB_OUTPUT"' EXIT
+          if ! sha=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha) || [ -z "$sha" ]; then
+            echo "::warning::could not find the merge base of $BASE_SHA and $HEAD_SHA: nothing mutated"
+            sha=""; exit 0
+          fi
+          # The checkout keeps no credentials, so the token goes in for this
+          # one fetch, as checkout itself passes it.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          if ! git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+               fetch --quiet --no-tags --depth=1 origin "$sha"; then
+            echo "::warning::could not fetch the merge base $sha: nothing mutated"
+            exit 0
+          fi
+          n=$(git diff --no-color -U0 "$sha" HEAD -- 'R/*.R' 'R/*.r' | grep -c '^+[^+]' || true)
+          echo "$n added or changed line(s) under R/ since ${sha:0:7}."
+          if [ "$n" -gt 0 ]; then skip=false; fi
+
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        id: setup-r
+        if: steps.base.outputs.skip == 'false'
+        continue-on-error: true
+        with:
+          r-version: ${{ inputs.r-version }}
+          use-public-rspm: true
+
+      # covr for the coverage that chooses each mutant's tests; imputesrcref
+      # for mutator's own locations, which that choice uses. Both mutator and
+      # imputesrcref by commit: neither is on CRAN at a version with what is
+      # used here.
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        id: setup-deps
+        if: steps.base.outputs.skip == 'false' && steps.setup-r.outcome == 'success'
+        continue-on-error: true
+        with:
+          dependencies: '"all"'
+          extra-packages: |
+            any::covr
+            github::PRL-PRG/mutator@${{ inputs.mutator-ref }}
+            github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0
+            ${{ inputs.extra-packages }}
+
+      - name: Mutate the changed lines
+        id: mutate
+        if: steps.base.outputs.skip == 'false' && steps.setup-deps.outcome == 'success'
+        continue-on-error: true
+        shell: Rscript {0}
+        env:
+          PKG: .
+          BASE: ${{ steps.base.outputs.sha }}
+          OUT: ${{ runner.temp }}/r-mutants.json
+          OPERATORS: ${{ inputs.operators }}
+          PRIORITY: ${{ inputs.priority }}
+          ARID_CALLS: ${{ inputs.arid-calls }}
+          MESSAGE_CALLS: ${{ inputs.message-calls }}
+          EXCLUDE: ${{ inputs.exclude }}
+          MAX_MUTANTS: ${{ inputs.max-mutants }}
+          TIMEOUT: ${{ inputs.mutant-timeout }}
+        run: |
+@@DRIVER@@
+
+      # The output is what mutation-review.yml reads. Whatever failed above,
+      # it says so here, and the job stays green: a mutation run reports, it
+      # never gates.
+      - name: Give the result
+        id: result
+        if: ${{ always() && steps.base.outputs.skip == 'false' }}
+        env:
+          OUT: ${{ runner.temp }}/r-mutants.json
+          SETUP_R: ${{ steps.setup-r.outcome }}
+          SETUP_DEPS: ${{ steps.setup-deps.outcome }}
+          MUTATE: ${{ steps.mutate.outcome }}
+        run: |
+          set -u
+          if [ -s "$OUT" ] && json=$(jq -c . "$OUT" 2>/dev/null); then :; else
+            why="the mutation step ended ${MUTATE:-skipped}"
+            [ "$SETUP_DEPS" = success ] || why="the R packages could not be installed (${SETUP_DEPS:-skipped})"
+            [ "$SETUP_R" = success ] || why="R could not be installed (${SETUP_R:-skipped})"
+            json=$(jq -cn --arg e "$why" '{tool: "mutator", mutants: [], error: $e}')
+            echo "::warning::r-mutation: $why"
+          fi
+          echo "mutants=$json" >> "$GITHUB_OUTPUT"
+          printf '%s' "$json" | jq -r '
+            "R mutation testing of the changed lines: \(.mutants | length) mutant(s), " +
+            "\([.mutants[] | select(.status == "survived")] | length) survived" +
+            (if .error then ". Error: \(.error)" else "" end) +
+            ". mutation-review.yml posts the survivors on their lines."' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # A diagnostic only: a full artifact quota must not fail the check.
+        continue-on-error: true
+        if: ${{ always() && steps.base.outputs.skip == 'false' }}
+        with:
+          name: r-mutation
+          path: ${{ runner.temp }}/r-mutants.json
+          if-no-files-found: ignore
+          retention-days: 7

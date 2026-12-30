@@ -1,0 +1,60 @@
+{
+  "tool": "mutator",
+  "version": "0.4.0.9000",
+  "mutants": [
+    {
+      "file": "R/annotate.R",
+      "line": 51,
+      "end_line": 51,
+      "col": 12,
+      "operator": "return_null",
+      "original": "structure(character(), class = \"msgpack_annotation\")",
+      "replacement": "NULL",
+      "deleted": false,
+      "status": "survived",
+      "source": "return(structure(character(), class = \"msgpack_annotation\"))"
+    },
+    {
+      "file": "R/decode.R",
+      "line": 267,
+      "end_line": 267,
+      "col": 59,
+      "operator": "bool_flip",
+      "original": "TRUE",
+      "replacement": "FALSE",
+      "deleted": false,
+      "status": "survived",
+      "source": "zmp_arg_limit(max_cells, \"max_cells\", 2^53, allow_inf = TRUE, call)"
+    },
+    {
+      "file": "R/encode.R",
+      "line": 165,
+      "end_line": 165,
+      "col": 17,
+      "operator": "bool_flip",
+      "original": "FALSE",
+      "replacement": "TRUE",
+      "deleted": false,
+      "status": "survived",
+      "source": "allow_inf = FALSE,"
+    },
+    {
+      "file": "R/read.R",
+      "line": 148,
+      "end_line": 148,
+      "col": 29,
+      "operator": "rel_boundary",
+      "original": "<=",
+      "replacement": "<",
+      "deleted": false,
+      "status": "survived",
+      "source": "if (is.na(limit) || limit <= 0) {"
+    }
+  ],
+  "changed_lines": 7,
+  "candidates": 34,
+  "arid": [],
+  "capped": 0,
+  "seconds": 221,
+  "error": null
+}

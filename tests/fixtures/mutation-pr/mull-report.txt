@@ -1,0 +1,19 @@
+[info] mull-runner on the first test binary, which never calls lib_check():
+@WS@/src/lib.c:17:9: warning: Survived: Replaced error("negative: %d", n - 1) with  [cxx_remove_void_call]
+[info] Mutation score: 0%
+[info] mull-runner on the second test binary:
+[info] Killed mutants (3/10):
+@WS@/src/lib.c:10:11: warning: Killed: Replaced >= with < [cxx_ge_to_lt]
+    if (x >= 1)
+          ^
+@WS@/src/lib.c:16:11: warning: Killed: Replaced < with >= [cxx_lt_to_ge]
+@WS@/src/lib.c:17:9: warning: Killed: Replaced error("negative: %d", n - 1) with  [cxx_remove_void_call]
+[info] Survived mutants (7/10):
+@WS@/src/lib.c:10:11: warning: Survived: Replaced >= with > [cxx_ge_to_gt]
+@WS@/src/lib.c:16:11: warning: Survived: Replaced < with <= [cxx_lt_to_le]
+@WS@/src/lib.c:17:33: warning: Survived: Replaced - with + [cxx_sub_to_add]
+@WS@/src/lib.c:22:5: warning: Survived: Replaced printf("x = %d\n", x + 1) with 42 [cxx_replace_scalar_call]
+@WS@/src/lib.c:22:26: warning: Survived: Replaced + with - [cxx_add_to_sub]
+@WS@/src/lib.c:27:9: warning: Survived: Replaced ! with  [cxx_remove_negation]
+@WS@/src/lib.c:28:9: warning: Survived: Replaced abort() with  [cxx_remove_void_call]
+[info] Mutation score: 30%

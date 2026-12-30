@@ -1,0 +1,153 @@
+  mutation:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      mutants: ${{ steps.choose.outputs.mutants }}
+    env:
+      # "true" for a changed-lines run; every step that differs reads it.
+      PR_MODE: ${{ inputs.changed-lines-only && github.event_name == 'pull_request' }}
+    steps:
+      # A changed-lines run checks out the pull request's head, not the
+      # merge commit GitHub checks out by default, so that Mull's line
+      # numbers are the ones the review comments go on.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ (inputs.changed-lines-only && github.event_name == 'pull_request') && github.event.pull_request.head.sha || '' }}
+          persist-credentials: false
+
+      # The merge base, from the compare API, and that one commit fetched:
+      # Mull diffs it against the checkout, and needs no more history than
+      # that. A pull request that changes no C or C++ line Mull would mutate
+      # stops here, before anything is installed.
+      - name: Find the changed lines
+        id: base
+        if: env.PR_MODE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INCLUDE: ${{ inputs.include }}
+          EXCLUDE: ${{ inputs.exclude }}
+        run: |
+          set -u
+          skip=true sha="" n=0
+          trap '{ echo "skip=$skip"; echo "sha=$sha"; echo "lines=$n"; } >> "$GITHUB_OUTPUT"' EXIT
+          if ! sha=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq .merge_base_commit.sha) || [ -z "$sha" ]; then
+            echo "::warning::could not find the merge base of $BASE_SHA and $HEAD_SHA: nothing mutated"
+            sha=""; exit 0
+          fi
+          # The checkout keeps no credentials, so the token goes in for this
+          # one fetch, as checkout itself passes it.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          if ! git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+               fetch --quiet --no-tags --depth=1 origin "$sha"; then
+            echo "::warning::could not fetch the merge base $sha: nothing mutated"
+            sha=""; exit 0
+          fi
+          # Changed lines in files Mull's include and exclude keep, which
+          # match absolute paths.
+          n=$(git diff --no-color -U0 "$sha" HEAD -- '*.c' '*.h' '*.cc' '*.cpp' '*.cxx' '*.hpp' '*.hh' |
+            python3 -c '
+          import os, re, sys
+          ws = os.environ["GITHUB_WORKSPACE"]
+          pats = lambda v: [re.compile(p) for p in os.environ.get(v, "").splitlines() if p.strip()]
+          inc, exc = pats("INCLUDE"), pats("EXCLUDE")
+          n = 0; keep = False
+          for line in sys.stdin:
+              if line.startswith("+++ "):
+                  path = os.path.join(ws, line[6:].rstrip("\n")) if line.startswith("+++ b/") else ""
+                  keep = bool(path) and (not inc or any(p.fullmatch(path) for p in inc)) \
+                      and not any(p.fullmatch(path) for p in exc)
+              elif line.startswith("+") and keep and line[1:].strip():
+                  n += 1
+          print(n)')
+          echo "$n changed line(s) Mull would mutate since ${sha:0:7}."
+          if [ "$n" -gt 0 ]; then skip=false; fi
+
+      # Mull's own GitHub release, one .deb per LLVM version. Its Cloudsmith
+      # apt repository answered "402 Payment Required" in November 2026, so
+      # the package is fetched directly, pinned. The runner's clang must be
+      # the plugin's LLVM major version.
+      - name: Install clang and Mull
+        id: install
+        if: steps.base.outputs.skip != 'true'
+        continue-on-error: ${{ env.PR_MODE == 'true' }}
+        env:
+          LLVM: ${{ inputs.llvm }}
+          MULL: ${{ inputs.mull-version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+@@INSTALL@@
+
+      # The plugin reads its configuration at compile time, from the file
+      # MULL_CONFIG names, so the filters are decided before the build. A
+      # changed-lines run adds the merge base: Mull's git diff filter keeps
+      # the mutants on lines that differ between it and the working tree,
+      # in the plugin and in mull-runner alike.
+      - name: Configure and build
+        id: build
+        if: steps.base.outputs.skip != 'true' && steps.install.outcome == 'success'
+        continue-on-error: ${{ env.PR_MODE == 'true' }}
+        env:
+          INCLUDE: ${{ inputs.include }}
+          EXCLUDE: ${{ inputs.exclude }}
+          MUTATORS: ${{ inputs.mutators }}
+          TIMEOUT: ${{ inputs.mutant-timeout }}
+          BUILD: ${{ inputs.build }}
+          DIFF_REF: ${{ steps.base.outputs.sha }}
+        run: |
+@@CONFIGURE@@
+
+      # One mull-runner per binary. The IDE reporter prints one
+      # "file:line:col: warning: Survived: ..." line per surviving mutant,
+      # which is what the summary is built from.
+      - name: Run the mutants
+        id: run
+        if: steps.base.outputs.skip != 'true' && steps.build.outcome == 'success'
+        continue-on-error: ${{ env.PR_MODE == 'true' }}
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+@@RUN@@
+
+      - name: Report the survivors
+        if: env.PR_MODE != 'true'
+        run: |
+@@REPORT@@
+
+      # One mutant per changed line, arid ones skipped, as the `mutants`
+      # output. Whatever failed above is said there and the job stays
+      # green: on a pull request this reports, it never gates.
+      - name: Choose one mutant per changed line
+        id: choose
+        if: ${{ always() && env.PR_MODE == 'true' && steps.base.outputs.skip == 'false' }}
+        env:
+          LOG: mull.log
+          OUT: mull-mutants.json
+          ARID: ${{ inputs.arid }}
+          PRIORITY: ${{ inputs.priority }}
+          MULL_VERSION: ${{ inputs.mull-version }}
+          CHANGED_LINES: ${{ steps.base.outputs.lines }}
+          INSTALL: ${{ steps.install.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          RUN_OUTCOME: ${{ steps.run.outcome }}
+        shell: python
+        run: |
+@@CHOOSE@@
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # A diagnostic only: a full artifact quota must not fail the check.
+        continue-on-error: true
+        if: always()
+        with:
+          name: mutation
+          path: |
+            mull.log
+            survivors.txt
+            killed.txt
+            mull-mutants.json
+          if-no-files-found: ignore
+          retention-days: 7

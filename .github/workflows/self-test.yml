@@ -383,6 +383,64 @@ jobs:
           /tmp/native/bin/pip install --quiet pyyaml
           PATH="/tmp/native/bin:$PATH" bash tests/check-native-reports.sh
 
+  mutation-pr:
+    name: changed-lines mutation chooses, posts once and diffs from the merge base
+    # A chooser that keeps an arid mutant, a review that piles a second copy
+    # of every comment onto a pull request, and a diff filter that selects
+    # nothing all finish green. A crafted Mull report, a stand-in `gh` over
+    # three runs, and a two-commit fixture through Mull itself catch each.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install clang and llvm
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm
+      - name: Run the chooser, the review and Mull's diff filter on the fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m venv /tmp/mutation-pr
+          /tmp/mutation-pr/bin/pip install --quiet pyyaml
+          PATH="/tmp/mutation-pr/bin:$PATH" bash tests/check-mutation-pr.sh select review mull
+
+  r-mutation:
+    name: r-mutation mutates the changed R lines, one each, arid skipped
+    # The driver reaches into three of mutator's internal functions; a
+    # mutator change that renames one, or moves a mutant's location, leaves
+    # the job green with nothing chosen. A fixture package with one known
+    # gap, its merge base one commit back, has a known answer.
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_PAT: ${{ github.token }}
+      R_KEEP_PKG_SOURCE: yes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: release
+          use-public-rspm: true
+      # The same packages, at the same commits, as r-mutation.yml installs.
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          working-directory: tests/fixtures/mutation-pr/rpkg
+          extra-packages: any::covr
+      # On their own, as r-mutation.yml installs them: see the reason there.
+      - name: Install mutator and imputesrcref
+        shell: Rscript {0}
+        run: |
+          pak::pkg_install("github::PRL-PRG/mutator@cace5df3ab6e6499b62b59bd190d2e469e26a665",
+            dependencies = "hard", upgrade = FALSE)
+          pak::pkg_install("github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0",
+            dependencies = FALSE, upgrade = FALSE)
+      - name: Run r-mutation's driver on the fixture package
+        run: |
+          python3 -m venv /tmp/r-mutation
+          /tmp/r-mutation/bin/pip install --quiet pyyaml
+          PATH="/tmp/r-mutation/bin:$PATH" bash tests/check-mutation-pr.sh r
+
   keep-going:
     name: fuzz keep-going reports every distinct finding of one run
     # Fork mode exits 0 whatever it found, so a mistake here turns a long

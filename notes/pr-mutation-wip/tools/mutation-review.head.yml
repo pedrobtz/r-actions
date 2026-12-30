@@ -1,0 +1,76 @@
+# Posts the mutants that survived on a pull request's changed lines as one
+# review, each comment on its line, and summarises the run.
+#
+# mutation.yml (with `changed-lines-only`) and r-mutation.yml run the
+# mutants under a read-only token; this posts what they found. It is a
+# workflow of its own, called as a further job, because it writes to the
+# pull request: a reusable workflow cannot be granted more than its caller
+# holds, so asking for `pull-requests: write` in either of them would be a
+# startup_failure for every caller that did not grant it (report.yml is the
+# same arrangement for fuzz.yml). It also keeps the token that can comment
+# away from the jobs that run the package's code.
+#
+#   review:
+#     needs: [c, r]
+#     if: ${{ !cancelled() && (needs.c.outputs.mutants != '' || needs.r.outputs.mutants != '') }}
+#     permissions:
+#       pull-requests: write
+#     uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@v1
+#     with:
+#       results: ${{ toJSON(needs.*.outputs.mutants) }}
+#
+# One review per run. A later run leaves a comment that still holds where it
+# is, deletes the ones that no longer do (killed, or the line changed), and
+# lists in its summary which earlier survivors the new commits killed. A pull
+# request from a fork gets a read-only token whatever is granted, so there the
+# survivors go to the job summary only.
+on:
+  workflow_call:
+    inputs:
+      results:
+        description: >
+          The mutation jobs' `mutants` outputs, as a JSON array of strings:
+          `toJSON(needs.*.outputs.mutants)` in the caller. Empty entries (a
+          job that skipped) are ignored.
+        type: string
+        required: true
+      max-comments:
+        description: >
+          The most review comments on a pull request at once. Survivors past
+          it are listed in the job summary, and posted by a later run once
+          earlier comments are resolved.
+        type: number
+        required: false
+        default: 10
+
+name: mutation-review
+
+# Review comments are written through the pulls API, which needs
+# `pull-requests: write`; reading the earlier ones needs only that scope too.
+# Nothing here checks out or runs the package's code.
+permissions:
+  pull-requests: write
+
+jobs:
+  review:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post the survivors as one review
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CAN_WRITE: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          RESULTS: ${{ inputs.results }}
+          MAX_COMMENTS: ${{ inputs.max-comments }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # Everything arrives through the environment and is never
+        # interpolated into this script: a mutant's text is the pull
+        # request's code.
+        shell: python
+        run: |
+@@REVIEW@@
