@@ -176,6 +176,24 @@ on:
         type: string
         required: false
         default: ""
+      pr-sweep-minutes:
+        description: >
+          On a pull request, whatever its labels, how many minutes the sweep
+          may take. The job times the uninjected run, and when the range
+          (up to `max-allocations`) would not fit, it fails every k-th
+          allocation instead of every one, k chosen to fit, and stops at the
+          budget whatever happens; `min-target-hits` is scaled by the share
+          swept. The summary says how many positions were swept and the
+          stride. A schedule and a manual dispatch sweep every position. 0
+          sweeps every position on a pull request too.
+
+          A sample spread over the whole range rather than its first
+          positions, so a pull request still reaches the late allocations.
+          zucbor's full sweep took 17.5 minutes on a `full-ci` pull request
+          (r-actions#179).
+        type: number
+        required: false
+        default: 6
       min-target-hits:
         description: >
           Fail unless at least this many swept runs matched target-pattern.
@@ -185,6 +203,21 @@ on:
         type: number
         required: false
         default: 0
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         type: number
         required: false
@@ -495,7 +528,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
@@ -768,9 +801,11 @@ jobs:
           # that does not load, otherwise allocated next to nothing, swept no
           # positions and reported "all handled".
           status=0
+          t0=$(date +%s%3N)
           ALLOC_COUNT_FILE="${GITHUB_WORKSPACE}/total.count" \
           ALLOC_EXEMPT_COUNT_FILE="${GITHUB_WORKSPACE}/exempt.count" \
             sh -c "$RUN_COMMAND" > run.log 2>&1 || status=$?
+          run_ms=$(( $(date +%s%3N) - t0 ))
           unset LD_PRELOAD
 
           if [ "$status" -ne 0 ]; then
@@ -808,6 +843,7 @@ jobs:
           echo "start=${start}" >> "$GITHUB_OUTPUT"
           echo "end=${end}"     >> "$GITHUB_OUTPUT"
           echo "exempted=${exempted}" >> "$GITHUB_OUTPUT"
+          echo "run-ms=${run_ms}" >> "$GITHUB_OUTPUT"
           echo "startup floor: ${floor}   workload total: ${total}"
           [ -z "$ALLOC_EXEMPT_CALLERS" ] ||
             echo "exempt, not counted (callers matching ${ALLOC_EXEMPT_CALLERS}): ${exempted}"
@@ -831,6 +867,9 @@ jobs:
           FLOOR: ${{ steps.range.outputs.floor }}
           TOTAL: ${{ steps.range.outputs.total }}
           EXEMPTED: ${{ steps.range.outputs.exempted }}
+          RUN_MS: ${{ steps.range.outputs.run-ms }}
+          # Minutes; 0 sweeps every position (every event but a pull request).
+          PR_BUDGET: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-sweep-minutes || 0 }}
           # Read by the interposer in every swept run, as in the range step.
           ALLOC_EXEMPT_CALLERS: ${{ inputs.exempt-callers }}
         run: |
@@ -841,8 +880,25 @@ jobs:
           checked=0
           hits=0
 
+          # A pull request's budget: every k-th position, k chosen so that
+          # the sample fits at the uninjected run's pace, and a deadline in
+          # case the injected runs are slower than that one.
+          stride=1 deadline=0 stopped=false
+          range=$((END - START + 1))
+          if [ "${PR_BUDGET:-0}" -gt 0 ] && [ "$range" -gt 0 ]; then
+            deadline=$(( $(date +%s) + PR_BUDGET * 60 ))
+            per=${RUN_MS:-1000}; [ "$per" -ge 1 ] || per=1
+            fit=$(( PR_BUDGET * 60000 / per )); [ "$fit" -ge 1 ] || fit=1
+            if [ "$range" -gt "$fit" ]; then stride=$(( (range + fit - 1) / fit )); fi
+            echo "pull request: ${range} position(s) at about ${per} ms a run; sweeping every ${stride} within ${PR_BUDGET} minutes (pr-sweep-minutes)"
+          fi
+
           n="$START"
           while [ "$n" -le "$END" ] && [ "$END" -gt 0 ]; do
+            if [ "$deadline" -gt 0 ] && [ "$(date +%s)" -ge "$deadline" ]; then
+              stopped=true
+              break
+            fi
             checked=$((checked + 1))
             set +e
             LD_PRELOAD="${GITHUB_WORKSPACE}/failmalloc.so" ALLOC_FAIL_AT="$n" \
@@ -876,7 +932,7 @@ jobs:
               fi
             fi
             rm -f "out.${n}"
-            n=$((n + 1))
+            n=$((n + stride))
           done
 
           crashes=$(grep -c '^### ' crashes.txt || true)
@@ -898,6 +954,9 @@ jobs:
             [ -z "${ALLOC_EXEMPT_CALLERS:-}" ] ||
               echo "| exempt, not counted (callers matching \`${ALLOC_EXEMPT_CALLERS}\`) | ${EXEMPTED:-0} |"
             echo "| failures injected | ${checked} |"
+            if [ "$stride" -gt 1 ] || [ "$stopped" = true ]; then
+              echo "| sampled for the pull request: every ${stride}$([ "$stopped" = true ] && echo ", stopped at the ${PR_BUDGET}-minute budget") | ${checked} of ${range} |"
+            fi
             echo "| **died on a signal** | ${crashes} |"
             [ -z "$IGNORE" ] || echo "| died on a signal outside the package (/${IGNORE}/) | ${foreign} |"
             [ -z "$EXPECT" ] || echo "| errored without matching the pattern | ${silent} |"
@@ -932,6 +991,11 @@ jobs:
           fi
           if [ -n "$TARGET" ]; then
             echo "${hits} of ${checked} injected failures reached the target (/${TARGET}/)."
+            # A sample reaches the target in proportion to what it sweeps.
+            if [ "$checked" -lt "$range" ] && [ "$range" -gt 0 ]; then
+              MIN_HITS=$(( MIN_HITS * checked / range ))
+              echo "min-target-hits scaled to ${MIN_HITS} for the ${checked} of ${range} positions swept."
+            fi
             if [ "$hits" -lt "$MIN_HITS" ]; then
               echo "::error::only ${hits} injected failure(s) reached /${TARGET}/; min-target-hits is ${MIN_HITS}. The sweep is not reaching the code it is for."
               exit 1

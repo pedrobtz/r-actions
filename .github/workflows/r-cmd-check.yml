@@ -92,6 +92,22 @@ on:
         type: string
         required: false
         default: '["clang23", "ubuntu-clang", "ubuntu-gcc16"]'
+      container-cache:
+        description: >
+          Keep the `containers` job's installed dependencies in the Actions
+          cache between runs, one entry per image, DESCRIPTION and R-devel
+          build, renewed weekly. A pull request restores it and installs
+          only what is missing; a schedule and a manual dispatch install
+          everything afresh and save the result, so they still check
+          against today's CRAN.
+
+          The images get no binaries that fit: clang23 built all 75 of
+          decimal's dependencies from source, arrow alone in 20 minutes, on
+          every push (r-actions#179). The cache holds a library of its own,
+          put first on the library path, never the image's.
+        type: boolean
+        required: false
+        default: true
       container-makevars:
         description: >
           Lines appended to a user Makevars for the `containers` job's check
@@ -345,6 +361,21 @@ on:
         type: string
         required: false
         default: '["clang23"]'
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: Job timeout in minutes, for each job.
         type: number
@@ -789,7 +820,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.docs-only != 'true' || needs.changes.outputs.scope == 'metadata') && (((needs.changes.outputs.profile == 'quick' || needs.changes.outputs.scope == 'metadata') && inputs.quick-runners || inputs.runners) != '[]') }}
     runs-on: ${{ matrix.config.os }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: ${{ matrix.config.os }} (${{ matrix.config.r }})
 
@@ -1086,7 +1117,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && ((needs.changes.outputs.profile == 'quick' && inputs.quick-containers || inputs.containers) != '[]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: ${{ matrix.container }}
 
@@ -1156,6 +1187,33 @@ jobs:
           set -eu
           bash -c "$PRE_INSTALL"
 
+      # A library of the job's own, first on the path, so that what the
+      # cache holds is the dependencies alone and never the image's library.
+      # The key names the image, the DESCRIPTION, the R-devel build and the
+      # week, so a new R-devel build or a new week starts afresh.
+      - name: Prepare the dependency library
+        id: deps-lib
+        if: inputs.container-cache
+        shell: bash
+        run: |
+          set -eu
+          lib="${HOME}/r-actions-deps"
+          mkdir -p "$lib"
+          echo "R_LIBS=${lib}" >> "$GITHUB_ENV"
+          echo "path=${lib}" >> "$GITHUB_OUTPUT"
+          rev=$(Rscript -e 'cat(R.version$major, R.version$minor, R.version[["svn rev"]], sep = "-")')
+          echo "r=${rev}" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # A pull request restores; a schedule and a dispatch install afresh.
+      - name: Restore the dependencies
+        id: deps-cache
+        if: inputs.container-cache && startsWith(github.event_name, 'pull_request')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps-lib.outputs.path }}
+          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}
+
       # dependencies = TRUE, so Suggests are included: R CMD check reports a
       # missing Suggests as an ERROR, not a NOTE. _R_CHECK_FORCE_SUGGESTS_
       # below is the backstop for any that still will not install.
@@ -1164,6 +1222,16 @@ jobs:
           set -eu
           Rscript -e 'pak::local_install_deps(".", dependencies = TRUE, upgrade = FALSE)'
           Rscript -e 'pak::pkg_install("any::rcmdcheck", upgrade = FALSE)'
+
+      # Saved by any run that did not restore an exact match, the pull
+      # request that built it included, so the next push starts from it.
+      - name: Save the dependencies
+        if: inputs.container-cache && steps.deps-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps-lib.outputs.path }}
+          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}
 
       - name: Apply caller environment
         if: inputs.env != ''
@@ -1430,7 +1498,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (inputs.nosuggests && needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: nosuggests
 
@@ -1685,7 +1753,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (inputs.nold && needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: nold
 

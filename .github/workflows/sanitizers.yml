@@ -55,6 +55,21 @@ on:
         type: string
         required: false
         default: devel
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: >
           Job timeout in minutes. An instrumented build is several times
@@ -628,7 +643,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     name: ubsan (${{ matrix.compiler }})
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     strategy:
       fail-fast: false
@@ -856,7 +871,16 @@ jobs:
       #
       # A package with no compiled code has nothing to instrument, and says
       # so rather than failing.
+      #
+      # On a pull request this install is skipped and the step after the
+      # check verifies the check's own install instead: the same objects,
+      # built once rather than twice. For a package with a large vendored
+      # tree the second build is most of the job -- zusmt's gcc leg spent
+      # 431 s here before an 893 s check (r-actions#179). A schedule and a
+      # dispatch keep the install first, so an uninstrumented build fails in
+      # minutes rather than after the whole check.
       - name: Install and verify instrumentation
+        if: ${{ !startsWith(github.event_name, 'pull_request') }}
         run: |
           set -euo pipefail
           if [ ! -d src ]; then
@@ -911,6 +935,36 @@ jobs:
             error_on = ${{ inputs.allowed-warnings == '' && '"warning"' || '"error"' }},
             check_dir = "check"
           )
+
+      # A pull request's verification, of the install R CMD check made
+      # (see "Install and verify instrumentation"). Runs after a failed check
+      # too: an uninstrumented build is the first thing to know about.
+      - name: Verify the checked build is instrumented
+        if: ${{ !cancelled() && startsWith(github.event_name, 'pull_request') }}
+        run: |
+          set -euo pipefail
+          if [ ! -d src ]; then
+            echo "No src/ directory: nothing to instrument."
+            exit 0
+          fi
+          found=0
+          for so in check/*.Rcheck/*/libs/*.so; do
+            [ -e "$so" ] || continue
+            found=1
+            echo "== $so"
+            if { nm -D "$so" 2>/dev/null; nm "$so" 2>/dev/null; } \
+                 | grep -q '__ubsan'; then
+              echo "   ok: UBSan runtime is referenced"
+            else
+              echo "   FAIL: no __ubsan* symbols; the build was not instrumented" >&2
+              echo "   (flags must reach the compiler via ~/.R/Makevars, not the environment)" >&2
+              exit 1
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "R CMD check installed no shared object; nothing to verify." >&2
+            exit 1
+          fi
 
       # The allow-list is only meaningful if something still reads the log:
       # with error_on = "error" a WARNING no longer fails rcmdcheck, so this
@@ -1043,7 +1097,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (inputs.asan && needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     strategy:
       fail-fast: false
