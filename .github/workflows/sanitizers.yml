@@ -936,36 +936,6 @@ jobs:
             check_dir = "check"
           )
 
-      # A pull request's verification, of the install R CMD check made
-      # (see "Install and verify instrumentation"). Runs after a failed check
-      # too: an uninstrumented build is the first thing to know about.
-      - name: Verify the checked build is instrumented
-        if: ${{ !cancelled() && startsWith(github.event_name, 'pull_request') }}
-        run: |
-          set -euo pipefail
-          if [ ! -d src ]; then
-            echo "No src/ directory: nothing to instrument."
-            exit 0
-          fi
-          found=0
-          for so in check/*.Rcheck/*/libs/*.so; do
-            [ -e "$so" ] || continue
-            found=1
-            echo "== $so"
-            if { nm -D "$so" 2>/dev/null; nm "$so" 2>/dev/null; } \
-                 | grep -q '__ubsan'; then
-              echo "   ok: UBSan runtime is referenced"
-            else
-              echo "   FAIL: no __ubsan* symbols; the build was not instrumented" >&2
-              echo "   (flags must reach the compiler via ~/.R/Makevars, not the environment)" >&2
-              exit 1
-            fi
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "R CMD check installed no shared object; nothing to verify." >&2
-            exit 1
-          fi
-
       # The allow-list is only meaningful if something still reads the log:
       # with error_on = "error" a WARNING no longer fails rcmdcheck, so this
       # step is what keeps every unlisted warning fatal. It parses the check
@@ -1025,6 +995,36 @@ jobs:
           fi
 
           echo "No warnings outside the allow-list."
+
+      # A pull request's verification, of the install R CMD check made
+      # (see "Install and verify instrumentation"). Runs after a failed check
+      # too: an uninstrumented build is the first thing to know about.
+      - name: Verify the checked build is instrumented
+        if: ${{ !cancelled() && startsWith(github.event_name, 'pull_request') }}
+        run: |
+          set -euo pipefail
+          if [ ! -d src ]; then
+            echo "No src/ directory: nothing to instrument."
+            exit 0
+          fi
+          found=0
+          for so in check/*.Rcheck/*/libs/*.so; do
+            [ -e "$so" ] || continue
+            found=1
+            echo "== $so"
+            if { nm -D "$so" 2>/dev/null; nm "$so" 2>/dev/null; } \
+                 | grep -q '__ubsan'; then
+              echo "   ok: UBSan runtime is referenced"
+            else
+              echo "   FAIL: no __ubsan* symbols; the build was not instrumented" >&2
+              echo "   (flags must reach the compiler via ~/.R/Makevars, not the environment)" >&2
+              exit 1
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "R CMD check installed no shared object; nothing to verify." >&2
+            exit 1
+          fi
 
       # The gate. Runs whether or not the check passed: a finding that also
       # broke a test should still be reported as the finding, not only as
