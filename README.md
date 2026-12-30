@@ -2520,7 +2520,7 @@ sweep 17.5, zuhttp's gctorture at step 100 18
 | `alloc-failure.yml` | every k-th allocation, k chosen to fit, spread over the whole range; `min-target-hits` scaled to the share swept | `pr-sweep-minutes` (6) |
 | `mutation.yml` | the changed sources only, or build-only when none changed; mull-runner stopped at the budget with a warning | `pr-mutate` (`changed`), `pr-mutation-minutes` (8) |
 | `sanitizers.yml` | each UBSan leg builds the package once, inside R CMD check, and verifies that build | — |
-| `r-cmd-check.yml` | the `containers` legs restore their dependencies from the cache | `container-cache` (true) |
+| `r-cmd-check.yml`, `sanitizers.yml` | the R-hub container legs (`containers`, `asan`) restore their dependencies from the cache, newest entry for the image, R version and DESCRIPTION; a schedule and a dispatch install afresh and save | `container-cache` (true) |
 
 Each budget shortens rather than drops: a pull request still runs every kind
 of check it ran before. What it gives up, and where that goes:
