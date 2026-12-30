@@ -2545,6 +2545,18 @@ working: its pull-request values are already inside the caps, so the caps
 change nothing for it, and those expressions can now be dropped. To keep a
 longer pull-request run for one job, set its input to 0.
 
+#### Container installs: P3M first, retried
+
+The R-hub container legs (`r-cmd-check.yml`'s `containers`, `nosuggests` and
+`nold`, `sanitizers.yml`'s `asan`, `analyzers.yml`) install their
+dependencies from P3M's source repository
+(`https://packagemanager.posit.co/cran/latest`) in place of the image's CRAN
+mirror, and retry an install that failed on a download, up to three times,
+the last from the image's own CRAN. A compile error is not retried.
+On 30 December 2026 clang23 failed in five packages within seconds of asking
+cloud.r-project.org for a version released that day, while the runner legs,
+on P3M, did not ([#106](https://github.com/pedrobtz/r-actions/issues/106)).
+
 #### Cancel what a new push supersedes
 
 The examples also cancel a pull request's run when a new push replaces it:
