@@ -545,7 +545,9 @@ jobs:
       # imputesrcref suggests mutator through `Remotes: PRL-PRG/mutator`,
       # mutator's moving HEAD, which pak refuses beside the pinned commit.
       # The two agreed only while the pin was HEAD (until 28 December 2026).
-      # So mutator takes its hard dependencies only, and imputesrcref none.
+      # So mutator takes its hard dependencies only ("hard", not NA, which
+      # tests/check-hard-deps.sh keeps for the package's own), and
+      # imputesrcref none.
       - name: Install mutator and imputesrcref
         id: setup-imputesrcref
         if: steps.setup-deps.outcome == 'success'
@@ -555,7 +557,7 @@ jobs:
           MUTATOR_REF: ${{ inputs.mutator-ref }}
         run: |
           pak::pkg_install(paste0("github::PRL-PRG/mutator@", Sys.getenv("MUTATOR_REF")),
-            dependencies = NA, upgrade = FALSE)
+            dependencies = "hard", upgrade = FALSE)
           pak::pkg_install("github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0",
             dependencies = FALSE, upgrade = FALSE)
 

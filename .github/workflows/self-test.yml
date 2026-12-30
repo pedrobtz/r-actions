@@ -432,7 +432,7 @@ jobs:
         shell: Rscript {0}
         run: |
           pak::pkg_install("github::PRL-PRG/mutator@cace5df3ab6e6499b62b59bd190d2e469e26a665",
-            dependencies = NA, upgrade = FALSE)
+            dependencies = "hard", upgrade = FALSE)
           pak::pkg_install("github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0",
             dependencies = FALSE, upgrade = FALSE)
       - name: Run r-mutation's driver on the fixture package
