@@ -6,6 +6,7 @@ here, which is the reason this file exists.
 """
 
 import pathlib
+import re
 import sys
 
 import yaml
@@ -55,6 +56,31 @@ GATE = "${{ !cancelled() && needs.changes.outputs.docs-only != 'true'"
 METADATA_GATED = {("r-cmd-check.yml", "runners")}
 METADATA_GATE = ("${{ !cancelled() && (needs.changes.outputs.docs-only != 'true' "
                  "|| needs.changes.outputs.scope == 'metadata')")
+
+# Packages come from Posit's mirror (P3M) in every job. cloud.r-project.org may
+# only be what a failed download falls back to: on 30 December 2026 it answered
+# 404 for packages it had (#106, pedrobtz/zuray#35). setup-r uses P3M by itself.
+P3M = "https://packagemanager.posit.co/cran/"
+OTHER_MIRROR = re.compile(r"https?://(?:cloud\.r-project\.org|cran\.rstudio\.com|cran\.r-project\.org/src)")
+INSTALLS = re.compile(r"\binstall\.packages\(|\binstall_deps\(|\bpak::\w*install|\bpkg_install\(")
+
+
+def without_comments(script):
+    return "\n".join(l for l in script.split("\n") if not l.lstrip().startswith("#"))
+
+
+def mirror_problem(script, has_setup_r):
+    """Why `script` breaks the mirror rule, or None."""
+    script = without_comments(script)
+    # A tarball that is there already comes from no repository.
+    installs = INSTALLS.search(re.sub(r"install\.packages\([^()]*repos = NULL\)", "", script))
+    first, other = script.find(P3M), OTHER_MIRROR.search(script)
+    if other and (first < 0 or other.start() < first):
+        return "takes packages from another mirror before P3M"
+    if installs and first < 0 and not has_setup_r:
+        return "installs packages without naming P3M, in a job without setup-r"
+    return None
+
 
 # The longest an artifact may be kept, in days.
 RETENTION_DAYS = 7
@@ -191,6 +217,25 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
         elif name not in UNGATED:
             fail(name, "is in neither GATED nor UNGATED; decide whether a "
                        "documentation-only change should skip it")
+
+    for job, body in doc["jobs"].items():
+        steps = (body or {}).get("steps") or []
+        setups = [s for s in steps if "/setup-r@" in str(s.get("uses", ""))]
+        for step in setups:
+            with_ = step.get("with") or {}
+            if str(with_.get("use-public-rspm", "true")).lower() == "false" or "cran" in with_:
+                fail(name, f"job `{job}` sets up R without P3M; drop "
+                           f"`use-public-rspm: false` and `cran`")
+        for step in steps:
+            problem = mirror_problem(str(step.get("run", "")), bool(setups))
+            if problem:
+                fail(name, f"job `{job}`, step `{step.get('name')}`, {problem}")
+    if isinstance(triggers, dict):
+        for key, spec in ((triggers.get("workflow_call") or {}).get("inputs") or {}).items():
+            # A default runs where the caller's image is, so there is no setup-r.
+            problem = mirror_problem(str(spec.get("default", "")), False)
+            if problem:
+                fail(name, f"the default of input `{key}` {problem}")
 
     # Artifacts count against the account's Actions storage, 0.5 GB on the
     # free plan, and default to 90 days. A check directory uploaded on every

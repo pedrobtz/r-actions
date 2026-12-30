@@ -53,6 +53,10 @@ shared budget); v1 stays as it is until v2 is released.
   The `zizmor` job in `self-test.yml` fails a pull request that breaks
   either rule. A finding kept on purpose gets `# zizmor: ignore[<audit>]`
   and its reason on the line above. Run `uvx zizmor .` locally.
+- **Packages come from Posit's mirror (P3M) first, in every job.**
+  cloud.r-project.org is only the fallback for a failed download. A job without
+  `setup-r` names P3M itself and retries, as `ra_pak` does. The linter enforces
+  it.
 - **The docs-only gate is one job, copied identically.** Sixteen workflows
   carry the same `changes` job; `changes.yml` is the same gate for a
   package's own workflows. Change all copies together; the linter checks

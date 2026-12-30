@@ -493,6 +493,24 @@ jobs:
           /tmp/pak-retry/bin/pip install --quiet pyyaml
           PATH="/tmp/pak-retry/bin:$PATH" bash tests/check-pak-retry.sh
 
+  mirror:
+    name: every job takes packages from P3M first
+    # threadcheck took them from cloud.r-project.org, went on when two answered
+    # 404, and the caller's tests failed instead (pedrobtz/zuray#35).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: release
+      - name: Run the lint rule and the two install scripts
+        run: |
+          python3 -m venv /tmp/mirror
+          /tmp/mirror/bin/pip install --quiet pyyaml
+          PATH="/tmp/mirror/bin:$PATH" bash tests/check-mirror.sh
+
   pre-install:
     name: pre-install runs where the dependency install looks
     # v1.59.0 ran it before the cached container jobs set R_LIBS, so its

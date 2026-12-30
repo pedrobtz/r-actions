@@ -2561,6 +2561,15 @@ dependencies from P3M's source repository
 (`https://packagemanager.posit.co/cran/latest`) in place of the image's CRAN
 mirror, and retry an install that failed on a download, up to three times,
 the last from the image's own CRAN. A compile error is not retried.
+`threadcheck.yml` and the default of `arch.yml`'s dependency command do the
+same. `threadcheck.yml` fails when a download still fails on the last attempt,
+and does not go on to the tests without the package.
+
+This is a rule for every job here: packages come from P3M, and
+cloud.r-project.org is only what a failed download falls back to. Jobs on a
+runner get it from `r-lib/actions/setup-r`, which uses P3M by default.
+`tests/lint-workflows.py` fails on a job that does otherwise.
+
 On 30 December 2026 clang23 failed in five packages within seconds of asking
 cloud.r-project.org for a version released that day, while the runner legs,
 on P3M, did not ([#106](https://github.com/pedrobtz/r-actions/issues/106)).
