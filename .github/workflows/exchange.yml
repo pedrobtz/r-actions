@@ -1,0 +1,538 @@
+# Files written on one platform and R version, read back on every other.
+#
+# A package that writes a file format, a wire format or a serialized object
+# makes a promise no single job can test: that what one machine wrote, another
+# reads. Every leg of an R CMD check matrix writes and reads its own files, so
+# a byte order, a `long` that is 32 bits on Windows, a locale's encoding or a
+# newer R's serialization header passes on each leg by itself and fails between
+# two of them.
+#
+# Here each leg writes its files, and then each leg reads everybody's. The
+# files are the package's: it supplies one R script, run from the package root
+# with the package installed, as
+#
+#   Rscript tools/exchange.R write DIR           # this leg's files, into DIR
+#   Rscript tools/exchange.R check DIR [DIR...]  # every leg's; fail on a mismatch
+#
+#   jobs:
+#     exchange:
+#       uses: pedrobtz/r-actions/.github/workflows/exchange.yml@v1
+#
+# The pattern comes from pedrobtz/rdz, whose own exchange.yaml crossed
+# operating systems but only on R release; the R version is part of the leg
+# here because the serialization of the same object differs between versions.
+on:
+  workflow_call:
+    inputs:
+      skip-docs-only:
+        description: >
+          Skip the jobs here when a change is documentation only, by the same
+          rules as every other gated workflow. See "Documentation-only
+          changes" in the README.
+        type: boolean
+        required: false
+        default: true
+      profile:
+        description: >
+          `quick`, `full` or `auto` (`full` on a manual dispatch, a schedule
+          and a `full-ci` pull request, `quick` otherwise). `quick` runs
+          `quick-legs`, `full` runs `legs`.
+        type: string
+        required: false
+        default: full
+      script:
+        description: >
+          The package's R script, relative to `working-directory`. It is
+          called with `write DIR` and must leave at least one file there, then
+          with `check DIR...`, one directory per leg, and must exit with an
+          error when a file does not read back as it should.
+        type: string
+        required: false
+        default: tools/exchange.R
+      legs:
+        description: >
+          JSON array of `{os, r}` objects. Each leg takes two jobs, one that
+          writes and one that reads. The default is R release on the three
+          systems and an old R on Linux, which reads what the newest R wrote.
+          Raise or lower the old one to what the package's DESCRIPTION
+          supports.
+        type: string
+        required: false
+        default: >-
+          [{"os": "ubuntu-latest", "r": "release"},
+           {"os": "macos-latest", "r": "release"},
+           {"os": "windows-latest", "r": "release"},
+           {"os": "ubuntu-latest", "r": "oldrel-4"}]
+      quick-legs:
+        description: >
+          The legs under `profile: quick`. The default leaves out macOS, whose
+          runners are the scarce kind.
+        type: string
+        required: false
+        default: >-
+          [{"os": "windows-latest", "r": "release"},
+           {"os": "ubuntu-latest", "r": "oldrel-4"}]
+      extra-packages:
+        description: >
+          Packages the script needs beyond the package's hard dependencies, as
+          in r-lib/actions/setup-r-dependencies. The package itself is always
+          installed.
+        type: string
+        required: false
+        default: ""
+      working-directory:
+        description: The package's directory, when it is not the repository root.
+        type: string
+        required: false
+        default: "."
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
+      timeout-minutes:
+        description: The limit of each job.
+        type: number
+        required: false
+        default: 30
+
+name: exchange
+
+# Read-only: the jobs read the checkout and hand each other artifacts, which
+# need no declared scope within one run.
+permissions:
+  contents: read
+
+env:
+  R_ACTIONS_WORKFLOW: exchange
+  R_ACTIONS_PROFILE: ${{ inputs.profile }}
+
+jobs:
+  changes:
+    name: docs-only gate
+    # It always runs, because it also resolves `profile` and reads the pull
+    # request's labels. `skip-docs-only: false` turns off the file rules
+    # only; a label on a pull request is a decision someone made about that
+    # pull request, and still applies.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.classify.outputs.docs-only }}
+      scope: ${{ steps.classify.outputs.scope }}
+      profile: ${{ steps.classify.outputs.profile }}
+    steps:
+      - name: Classify the changed files and the labels
+        id: classify
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          FORCED: ${{ github.event.forced }}
+          FILE_RULES: ${{ inputs.skip-docs-only }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          BRANCH: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+          PRIVATE: ${{ github.event.repository.private }}
+          PRIVATE_CI: ${{ vars.R_ACTIONS_PRIVATE_CI }}
+          # R_ACTIONS_WORKFLOW (the name in `skip-ci:<name>`) and
+          # R_ACTIONS_PROFILE (the `profile` input, where there is one) come
+          # from the workflow-level `env`, so that this job stays identical
+          # in every workflow that carries it.
+        run: |
+          # Anything short of a complete list of changed files, every one of
+          # them documentation or package metadata, leaves this false and
+          # every job runs -- unless a label on the pull request says
+          # otherwise.
+          #
+          # `scope` is `docs`, `metadata`, `r-only`, `unchanged` (a scheduled
+          # run on an already checked commit) or `code`. `docs-only` is
+          # true for all but `code`: every job gated on it skips them.
+          # r-cmd-check alone reads `scope`, and runs its quick runner legs
+          # for `metadata`, so a DESCRIPTION edit still gets one R CMD check.
+          # `r-only` is given only by a workflow that reads no R
+          # (R_ACTIONS_SKIP_R_ONLY, from its `skip-r-only` input); to every
+          # other workflow the same change is `code`.
+          docs_only=false scope=code profile=full
+          private=false
+          # On the way out, so that it sees whatever the rules below decided:
+          # a run they skip stays skipped, and one they leave as `code` comes
+          # down to the one quick R CMD check of a metadata change.
+          finish() {
+            if [ "$private" = true ]; then
+              profile=quick
+              if [ "$docs_only" = false ]; then
+                docs_only=true scope=metadata
+                echo "Private repository: r-cmd-check runs its quick runner legs, and every other gated job is skipped. A manual run or the \`full-ci\` label runs everything; so does the repository variable R_ACTIONS_PRIVATE_CI set to \`full\`." \
+                  | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+            { echo "docs-only=$docs_only"; echo "scope=$scope"; echo "profile=$profile"; } >> "$GITHUB_OUTPUT"
+          }
+          trap finish EXIT
+
+          is_pr=false
+          case "$EVENT" in pull_request|pull_request_target) is_pr=true ;; esac
+          labels=""
+          if [ "$is_pr" = true ]; then
+            labels=$(jq -r '.[]?' <<<"$LABELS" 2>/dev/null || true)
+          fi
+          has_label() { grep -qxF -- "$1" <<<"$labels"; }
+
+          # A private repository pays for its minutes, from one monthly
+          # allowance the whole account shares, and once that is spent every
+          # private repository is refused runners. Measured: a full round of
+          # one package's checks took about 165 minutes, so eighteen rounds
+          # spend the 3,000 of GitHub Pro. A public repository runs free. So
+          # a private one gets the quick check unless someone asks for more.
+          # If the event does not say which it is, the API does; no answer
+          # counts as public, which runs everything as before.
+          if [ "${PRIVATE_CI:-}" != full ] && [ "$EVENT" != workflow_dispatch ] && ! has_label full-ci; then
+            private=${PRIVATE:-}
+            [ -n "$private" ] || private=$(gh api "repos/$REPO" --jq .private 2>/dev/null) || private=false
+          fi
+
+          # `auto` is quick by default. A manual dispatch, a schedule and the
+          # `full-ci` label on a pull request make it full; a push to main
+          # stays quick. Any other value keeps its old meaning: `quick` is
+          # quick, anything else is full.
+          case "${R_ACTIONS_PROFILE:-full}" in
+            auto)
+              case "$EVENT" in
+                workflow_dispatch|schedule) ;;
+                *) has_label full-ci || profile=quick ;;
+              esac ;;
+            quick) profile=quick ;;
+          esac
+          echo "profile: $profile"
+
+          # Labels change pull request runs only. The push after merge
+          # carries none and is classified by its files, so anything a label
+          # skips here still runs on the default branch. `full-ci` asks for
+          # more checking, so it overrides every label that asks for less.
+          if [ -n "$labels" ] && ! has_label full-ci; then
+            if [ -n "${R_ACTIONS_WORKFLOW:-}" ] && has_label "skip-ci:${R_ACTIONS_WORKFLOW}"; then
+              docs_only=true scope=docs
+              echo "Skipped by the \`skip-ci:${R_ACTIONS_WORKFLOW}\` label: every job in this workflow is skipped on this pull request." \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if has_label ci:docs; then
+              docs_only=true scope=docs
+              echo "Skipped by the \`ci:docs\` label: every gated job is skipped on this pull request." \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if has_label ci:minimal; then
+              docs_only=true scope=metadata
+              echo "Reduced by the \`ci:minimal\` label: r-cmd-check runs its quick runner legs, and every other gated job is skipped on this pull request." \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          if [ "$FILE_RULES" != true ]; then
+            echo "skip-docs-only is false, so the changed files are not consulted."
+            exit 0
+          fi
+
+          # A scheduled run on the commit that the same workflow's last
+          # successful scheduled run already checked has nothing new to find.
+          # Most packages are idle in any given week, and their full sets
+          # queued behind the active ones. What sits under the commit does
+          # move -- the containers, R-devel, CRAN's dependencies -- so a
+          # scheduled run in the first seven days of a month runs whatever
+          # the commit. The runs API needs `actions: read`, which a caller's
+          # token need not carry; a public repository answers anonymously.
+          # Anything short of a clear answer runs. Fuzzing is exempt: a
+          # campaign on the same commit still explores new inputs, and its
+          # corpus carries over from one scheduled run to the next.
+          if [ "$EVENT" = schedule ] && [ "${R_ACTIONS_WORKFLOW:-}" != fuzz ]; then
+            day=$(date -u +%d)
+            wf=""
+            case "$WORKFLOW_REF" in
+              "$REPO"/.github/workflows/*@*)
+                wf=${WORKFLOW_REF#"$REPO"/.github/workflows/}; wf=${wf%%@*} ;;
+            esac
+            last=""
+            if [ "${day#0}" -gt 7 ] && [ -n "$wf" ] && [ -n "${HEAD_SHA:-}" ]; then
+              q="repos/$REPO/actions/workflows/$wf/runs?event=schedule&status=success&branch=${BRANCH}&per_page=1"
+              last=$(gh api "$q" --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null) ||
+                last=$(curl -fsS "https://api.github.com/$q" 2>/dev/null |
+                         jq -r '.workflow_runs[0].head_sha // empty' 2>/dev/null) ||
+                last=""
+            fi
+            if [ -n "$last" ] && [ "$last" = "$HEAD_SHA" ]; then
+              docs_only=true scope=unchanged
+              echo "Unchanged since the last successful scheduled run (${HEAD_SHA:0:7}): the jobs in this workflow are skipped. The first scheduled run of each month runs regardless." \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          case "$EVENT" in
+            pull_request|pull_request_target)
+              base=$PR_BASE head=$PR_HEAD ;;
+            push)
+              # `before` is all zeros for a new branch, and after a
+              # force-push it may no longer exist.
+              if [ "$FORCED" = true ] || [ -z "${BEFORE//0/}" ]; then
+                echo "New branch or force-push: no diff to go by, so everything runs."
+                exit 0
+              fi
+              base=$BEFORE head=$AFTER ;;
+            *)
+              echo "A $EVENT run has no changed files to go by, so everything runs."
+              exit 0 ;;
+          esac
+
+          # The compare API rather than the pull request's file list, which
+          # would need `pull-requests: read`: a scope the caller may not hold,
+          # and asking for one is a startup_failure. Three dots diff from the
+          # merge base, which for a pull request is exactly what it changes,
+          # from its first commit on.
+          # A rename is listed under its new name, with the old one in
+          # previous_filename; both count, or `git mv R/x.R x.md` reads as a
+          # documentation-only change.
+          if ! files=$(gh api "repos/$REPO/compare/$base...$head" \
+                         --jq '(.files // []) | length, (.[] | .filename, (.previous_filename // empty))'); then
+            echo "Could not list the changed files, so everything runs."
+            exit 0
+          fi
+
+          # compare lists at most 300 files and truncates silently past that.
+          count=$(head -n 1 <<<"$files")
+          if ! [[ $count =~ ^[0-9]+$ ]] || [ "$count" -eq 0 ] || [ "$count" -ge 300 ]; then
+            echo "Cannot rely on a list of '$count' changed files, so everything runs."
+            exit 0
+          fi
+
+          # The caller's own workflow file. In a called workflow
+          # `github.workflow_ref` is the caller's, `<repo>/<path>@<ref>`. An
+          # edit to that file is code -- a CI change has to test itself --
+          # while an edit to any other workflow in the repository changes
+          # nothing this workflow runs. If the ref is not in that shape,
+          # every workflow file counts as code.
+          caller=""
+          case "$WORKFLOW_REF" in
+            "$REPO"/*@*) caller=${WORKFLOW_REF#"$REPO"/}; caller=${caller%%@*} ;;
+          esac
+
+          # Markdown in `tests/` is not documentation -- testthat snapshots
+          # and fixtures are .md -- and neither is Markdown under `fuzz/` or
+          # `inst/`, so .md counts only at the top level or under a dot
+          # directory, which a package does not ship.
+          #
+          # Repository housekeeping counts as documentation too: nothing here
+          # builds, installs or checks it. CRAN-SUBMISSION is
+          # devtools::submit_cran()'s record of the submitted commit, and
+          # .gitignore changes what git tracks, not what R CMD build ships
+          # (that is .Rbuildignore, which is code).
+          #
+          # DESCRIPTION and the README sources are `meta`: a version bump, a
+          # URL or a reworded Description is worth one check, not the
+          # sanitizers. README.Rmd is usually build-ignored, but it is
+          # executed to render README.md, so it is not treated as prose.
+          all_docs=true any_meta=false no_code=true any_r=false
+          while IFS= read -r f; do
+            case "$f" in
+              _pkgdown.yml|_pkgdown.yaml|pkgdown/*) kind=docs ;;
+              DESCRIPTION|README.Rmd|README.qmd) kind=meta ;;
+              CRAN-SUBMISSION|.gitignore|CODEOWNERS|.github/CODEOWNERS) kind=docs ;;
+              .github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE*) kind=docs ;;
+              .github/dependabot.yml|.github/dependabot.yaml|.github/FUNDING.yml) kind=docs ;;
+              .github/workflows/*)
+                if [ -n "$caller" ] && [ "$f" != "$caller" ]; then kind=docs; else kind=code; fi ;;
+              .*/*.md) kind=docs ;;
+              R/*|man/*|vignettes/*|tests/testthat/*|tests/testthat.R) kind=r ;;
+              */*) kind=code ;;
+              *.md) kind=docs ;;
+              *) kind=code ;;
+            esac
+            printf '%-5s %s\n' "$kind" "$f"
+            case "$kind" in
+              docs) ;;
+              meta) any_meta=true ;;
+              r) all_docs=false any_r=true ;;
+              *) all_docs=false no_code=false ;;
+            esac
+          done < <(tail -n +2 <<<"$files")
+
+          if [ "$all_docs" = true ] && [ "$any_meta" = true ]; then
+            docs_only=true scope=metadata
+            echo "Documentation and package metadata only: r-cmd-check runs its quick runner legs, and every other gated job is skipped." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$all_docs" = true ]; then
+            docs_only=true scope=docs
+            echo "Documentation only: the jobs in this workflow are skipped." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ "$no_code" = true ] && [ "$any_r" = true ] \
+               && [ "${R_ACTIONS_SKIP_R_ONLY:-false}" = true ] && ! has_label full-ci; then
+            # R code, its tests and its documentation, and nothing else. A
+            # workflow that compiles the C without R cannot see the change.
+            # `full-ci` asks for everything, so it runs this too.
+            docs_only=true scope=r-only
+            echo "R code only (R/, man/, vignettes/, tests/testthat): this workflow reads none of it, so its jobs are skipped." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+  write:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    name: write (${{ matrix.leg.os }}, ${{ matrix.leg.r }})
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.changes.outputs.profile == 'quick' && inputs.quick-legs || inputs.legs) }}
+    runs-on: ${{ matrix.leg.os }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: ${{ matrix.leg.r }}
+          use-public-rspm: true
+
+      # Hard dependencies only: the script is not the test suite, and an old R
+      # often has no binary of a suggested package.
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          dependencies: '"hard"'
+          extra-packages: |
+            local::.
+            ${{ inputs.extra-packages }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Write this leg's files
+        id: write
+        env:
+          SCRIPT: ${{ inputs.script }}
+          LEG: exchange-${{ matrix.leg.os }}-${{ matrix.leg.r }}
+        run: |
+          set -eu
+          if [ ! -f "$SCRIPT" ]; then
+            echo "::error::$SCRIPT does not exist: exchange.yml runs the package's exchange script, and there is none"
+            exit 1
+          fi
+          dir="r-actions-exchange/$LEG"
+          mkdir -p "$dir"
+          Rscript "$SCRIPT" write "$dir"
+          # A script that wrote nothing would make every read pass.
+          if [ -z "$(find "$dir" -type f | head -n 1)" ]; then
+            echo "::error::$SCRIPT wrote no file to $dir"
+            exit 1
+          fi
+          find "$dir" -type f | sort
+
+      # As everywhere here, an upload does not fail its job (README,
+      # "Artifacts"). It is not ignored either: a leg whose files did not
+      # arrive fails the jobs that should have read them.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: exchange-${{ matrix.leg.os }}-${{ matrix.leg.r }}
+          path: ${{ inputs.working-directory }}/r-actions-exchange/exchange-${{ matrix.leg.os }}-${{ matrix.leg.r }}
+          include-hidden-files: true
+          if-no-files-found: error
+          # A re-run of a failed leg replaces what its first attempt uploaded.
+          overwrite: true
+          retention-days: 7
+
+  check:
+    # `!cancelled()`, so a leg that could not write still lets the others be
+    # read; the missing one then fails the job by name.
+    needs: [changes, write]
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    name: check (${{ matrix.leg.os }}, ${{ matrix.leg.r }})
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.changes.outputs.profile == 'quick' && inputs.quick-legs || inputs.legs) }}
+    runs-on: ${{ matrix.leg.os }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: ${{ matrix.leg.r }}
+          use-public-rspm: true
+
+      # Hard dependencies only: the script is not the test suite, and an old R
+      # often has no binary of a suggested package.
+      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          dependencies: '"hard"'
+          extra-packages: |
+            local::.
+            ${{ inputs.extra-packages }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: exchange-*
+          path: ${{ inputs.working-directory }}/r-actions-exchange
+
+      - name: Read every leg's files
+        id: check
+        env:
+          SCRIPT: ${{ inputs.script }}
+          LEGS: ${{ needs.changes.outputs.profile == 'quick' && inputs.quick-legs || inputs.legs }}
+        run: |
+          set -eu
+          # tr: jq on Windows ends its lines with CRLF.
+          want=$(jq -r '.[] | "exchange-\(.os)-\(.r)"' <<<"$LEGS" | tr -d '\r')
+          dirs=() missing=()
+          while IFS= read -r leg; do
+            if [ -n "$(find "r-actions-exchange/$leg" -type f 2>/dev/null | head -n 1)" ]; then
+              dirs+=("r-actions-exchange/$leg")
+            else
+              missing+=("$leg")
+            fi
+          done <<<"$want"
+
+          rc=0
+          if [ "${#dirs[@]}" -gt 0 ]; then
+            printf 'reading %s\n' "${dirs[@]}"
+            Rscript "$SCRIPT" check "${dirs[@]}" || rc=$?
+          fi
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::$SCRIPT check failed (exit $rc): a file one leg wrote does not read back on this one"
+          fi
+          # Never green on less than every leg.
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::no files from ${missing[*]}: that leg's write job failed, or its upload was refused (a full artifact quota)"
+            exit 1
+          fi
+          exit "$rc"

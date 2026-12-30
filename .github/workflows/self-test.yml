@@ -147,6 +147,41 @@ jobs:
           /tmp/allowed-warnings/bin/pip install --quiet pyyaml
           PATH="/tmp/allowed-warnings/bin:$PATH" bash tests/check-allowed-warnings.sh
 
+  skips:
+    name: fail-on-skips reads testthat's own output, and is never green on nothing
+    # A gate that misreads the list would pass a suite that skipped itself.
+    # The output comes from R CMD check on a package written here, in a UTF-8
+    # and in a C locale, so a new testthat that prints it differently fails.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          use-public-rspm: true
+      - name: Install testthat
+        run: Rscript -e 'install.packages("testthat")'
+      - name: Check the wiring and run the gate
+        run: |
+          python3 -m venv /tmp/skips
+          /tmp/skips/bin/pip install --quiet pyyaml
+          PATH="/tmp/skips/bin:$PATH" bash tests/check-skips.sh
+
+  exchange-script:
+    name: exchange fails on a missing leg, an empty one and a bad file
+    # A leg that is not read is a green check that compared less than it says.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the two steps on stand-in legs
+        run: |
+          python3 -m venv /tmp/exchange
+          /tmp/exchange/bin/pip install --quiet pyyaml
+          PATH="/tmp/exchange/bin:$PATH" bash tests/check-exchange.sh
+
   pkgdown-cleanup:
     name: pkgdown removes agent pages and their Markdown twins
     # A page left behind publishes a package's CLAUDE.md on its site, and
@@ -161,6 +196,25 @@ jobs:
           python3 -m venv /tmp/pkgdown
           /tmp/pkgdown/bin/pip install --quiet pyyaml
           PATH="/tmp/pkgdown/bin:$PATH" bash tests/check-pkgdown-cleanup.sh
+
+  hard-deps:
+    name: hard dependencies resolve when one is also suggested
+    # zucsv links zuarrow, which is not on CRAN, and suggests it for its
+    # tests. pak then ignored `Remotes`, and `nosuggests` failed before the
+    # package was built.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: release
+      - name: Run the step on DESCRIPTION files with and without the overlap
+        run: |
+          python3 -m venv /tmp/hard-deps
+          /tmp/hard-deps/bin/pip install --quiet pyyaml
+          PATH="/tmp/hard-deps/bin:$PATH" bash tests/check-hard-deps.sh
 
   toolchain:
     name: the runners' toolchain record survives Windows R 4.1's Rscript
@@ -456,6 +510,91 @@ jobs:
           /tmp/sweep/bin/pip install --quiet pyyaml
           PATH="/tmp/sweep/bin:$PATH" bash tests/check-alloc-sweep.sh
 
+  pr-tests:
+    name: a pull request's tests stop at the budget and still fail on a failure
+    # The budget is what keeps valgrind and rcnst under ten minutes on a
+    # pull request; a run that stopped early and called it a pass, or
+    # passed a failing file, would hide what those jobs exist to find.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          use-public-rspm: true
+      - name: Install testthat
+        run: Rscript -e 'install.packages("testthat")'
+      - name: Run the budget and test steps on a fixture package
+        run: |
+          python3 -m venv /tmp/pr-tests
+          /tmp/pr-tests/bin/pip install --quiet pyyaml
+          PATH="/tmp/pr-tests/bin:$PATH" bash tests/check-pr-tests.sh
+
+  pak-retry:
+    name: container installs retry a failed download, from P3M first
+    # A container leg that gave up on one flaky download cost a whole rerun,
+    # five packages on 2026-12-30 (#106).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the install step against a stub Rscript
+        run: |
+          python3 -m venv /tmp/pak-retry
+          /tmp/pak-retry/bin/pip install --quiet pyyaml
+          PATH="/tmp/pak-retry/bin:$PATH" bash tests/check-pak-retry.sh
+
+  mirror:
+    name: every job takes packages from P3M first
+    # threadcheck took them from cloud.r-project.org, went on when two answered
+    # 404, and the caller's tests failed instead (pedrobtz/zuray#35).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: release
+      - name: Run the lint rule and the two install scripts
+        run: |
+          python3 -m venv /tmp/mirror
+          /tmp/mirror/bin/pip install --quiet pyyaml
+          PATH="/tmp/mirror/bin:$PATH" bash tests/check-mirror.sh
+
+  pre-install:
+    name: pre-install runs where the dependency install looks
+    # v1.59.0 ran it before the cached container jobs set R_LIBS, so its
+    # binaries were ignored and duckdb built from source (#182).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the step order in every job that takes pre-install
+        run: |
+          python3 -m venv /tmp/pre-install
+          /tmp/pre-install/bin/pip install --quiet pyyaml
+          PATH="/tmp/pre-install/bin:$PATH" bash tests/check-pre-install.sh
+
+  caller-env:
+    name: a caller's env reaches the package's build
+    # v1.59.0 applied it after the ASan install, so MAKEFLAGS=-j4 never
+    # reached the build that was most of the job, and lto and rchk had no
+    # env at all (#179).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the step order and run the env steps
+        run: |
+          python3 -m venv /tmp/caller-env
+          /tmp/caller-env/bin/pip install --quiet pyyaml
+          PATH="/tmp/caller-env/bin:$PATH" bash tests/check-caller-env.sh
+
   major-tag:
     name: v1 tracks the newest release
     # Tags do not move on a pull request, so this would only ever report the
@@ -482,4 +621,13 @@ jobs:
       os: '["ubuntu-latest"]'
       setup-r: false
       profile: auto
+      skip-docs-only: false
+
+  # The whole of exchange.yml on a package small enough to install in seconds:
+  # the artifacts really cross from one system and R version to another.
+  exchange:
+    uses: ./.github/workflows/exchange.yml  # zizmor: ignore[self-repository]
+    with:
+      working-directory: tests/fixtures/exchange
+      legs: '[{"os": "windows-latest", "r": "release"}, {"os": "ubuntu-latest", "r": "oldrel-4"}]'
       skip-docs-only: false

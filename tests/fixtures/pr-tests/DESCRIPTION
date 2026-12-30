@@ -1,0 +1,10 @@
+Package: prtests
+Version: 0.0.1
+Title: Fixture for the Pull-Request Test Budget
+Description: A package whose test files take known times, for
+    tests/check-pr-tests.sh.
+License: MIT + file LICENSE
+Authors@R: person("r-actions", "fixture", email = "fixture@example.com", role = c("aut", "cre"))
+Suggests: testthat (>= 3.0.0)
+Config/testthat/edition: 3
+Encoding: UTF-8

@@ -30,7 +30,14 @@ jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 job = next(v for k, v in jobs.items() if k != "changes")
 for name, out in (("Run rchk in Docker", "run.sh"), ("Parse findings", "parse.sh")):
     open(f"{sys.argv[2]}/{out}", "w").write(next(s for s in job["steps"] if s.get("name") == name)["run"])
+open(f"{sys.argv[2]}/caller-env.sh", "w").write(next(s for s in job["steps"] if s.get("id") == "caller-env")["run"])
 PY
+
+# The run passes the caller's env to the container from $RUNNER_TEMP, as the
+# job does; every case here runs with a parallel build, which is what the
+# input exists for (r-actions#179), so a build that cannot take -j fails here.
+export RUNNER_TEMP="$work"
+CALLER_ENV=$'# a parallel build\nMAKEFLAGS=-j2' bash "$work/caller-env.sh" >/dev/null
 
 failed=0
 ok()  { echo "ok   $1"; }

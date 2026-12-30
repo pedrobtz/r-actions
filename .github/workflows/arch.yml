@@ -106,7 +106,8 @@ on:
           runs fastest in and the case a vendored-C package is often in.
 
           The default reads Depends, Imports, LinkingTo and Suggests from the
-          package's own DESCRIPTION and installs whatever is missing. It fails
+          package's own DESCRIPTION and installs whatever is missing, from
+          P3M, or from cloud.r-project.org when a download there fails. It fails
           when a hard dependency did not install, and names any suggested
           package that did not, since a Suggests that will not build here
           should not fail the leg (and require-tests catches a missing
@@ -116,7 +117,7 @@ on:
         type: string
         required: false
         default: >-
-          Rscript -e 'd <- read.dcf("DESCRIPTION"); dep <- function(fields) { f <- intersect(fields, colnames(d)); x <- trimws(sub("[(].*", "", unlist(strsplit(d[1, f], ",")))); unique(setdiff(x[nzchar(x)], "R")) }; want <- dep(c("Depends", "Imports", "LinkingTo", "Suggests")); need <- setdiff(want, rownames(installed.packages())); cat("dependencies:", want, "\nto install:", need, "\n"); if (length(need)) install.packages(need, repos = "https://cloud.r-project.org"); miss <- setdiff(want, rownames(installed.packages())); if (length(miss)) message("not installed: ", paste(miss, collapse = ", ")); hard <- intersect(miss, dep(c("Depends", "Imports", "LinkingTo"))); if (length(hard)) stop("hard dependencies did not install: ", paste(hard, collapse = ", "))'
+          Rscript -e 'd <- read.dcf("DESCRIPTION"); dep <- function(fields) { f <- intersect(fields, colnames(d)); x <- trimws(sub("[(].*", "", unlist(strsplit(d[1, f], ",")))); unique(setdiff(x[nzchar(x)], "R")) }; want <- dep(c("Depends", "Imports", "LinkingTo", "Suggests")); need <- setdiff(want, rownames(installed.packages())); cat("dependencies:", want, "\nto install:", need, "\n"); lost <- FALSE; get <- function(p, from) withCallingHandlers(install.packages(p, repos = from), warning = function(w) if (grepl("download of package|unable to access index", conditionMessage(w))) lost <<- TRUE); if (length(need)) get(need, "https://packagemanager.posit.co/cran/latest"); left <- setdiff(need, rownames(installed.packages())); if (lost && length(left)) get(left, "https://cloud.r-project.org"); miss <- setdiff(want, rownames(installed.packages())); if (length(miss)) message("not installed: ", paste(miss, collapse = ", ")); hard <- intersect(miss, dep(c("Depends", "Imports", "LinkingTo"))); if (length(hard)) stop("hard dependencies did not install: ", paste(hard, collapse = ", "))'
       check-args:
         description: >
           Arguments to R CMD check inside the container.
@@ -163,6 +164,21 @@ on:
         type: boolean
         required: false
         default: false
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: >
           Per-target timeout. Dependencies are built from source in these
@@ -476,7 +492,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     strategy:
       fail-fast: false

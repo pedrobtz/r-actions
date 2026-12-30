@@ -33,6 +33,9 @@ uploaded on every run. An upload never fails its job: no job reads
 another's artifacts, so each is there for a person to read, and when the
 storage is full anyway the check's own result stands, with the upload's
 error as an annotation. `tests/lint-workflows.py` enforces all three rules.
+The one exception to "no job reads another's" is `exchange.yml`, whose second
+half reads the files of the first; there a leg whose upload was refused fails
+the jobs that should have read it.
 
 ### Supply chain
 
@@ -198,6 +201,8 @@ Optional inputs:
       rust-workspace: src/rust                         # default; ignored unless rust
       allowed-warnings: |                              # default empty; see below
         Rust compilation
+      fail-on-skips: false                             # default; see below
+      allowed-skips: ""                                # default; see below
       profile: full                                    # default; see Usage
       quick-runners: '[{"os": "ubuntu-latest", "r": "release"}]'  # default
       quick-containers: '["clang23"]'                  # default
@@ -263,26 +268,43 @@ fedora-gcc reported. Set it to `""` to take the image as it ships.
 
 #### `pre-install` — a heavy Suggests with no R-devel binary
 
-Every R-devel leg (the containers, `nold`, the UBSan legs and the ASan
-containers) installs the Suggests from source, because no repository these
-jobs use carries R-devel binaries for Linux. For most packages that costs
-minutes. For a few it does not fit at all: duckdb took 45 minutes on
-`clang23` and ran `ubsan (gcc)` out of its 60, in zuarrow's first run with
-it in Suggests.
+A dependency with no binary for the job's R is built from source. For most
+packages that costs seconds or minutes. For a few it does not fit at all:
+duckdb took 45 minutes on `clang23` and ran `ubsan (gcc)` out of its 60, in
+zuarrow's first run with it in Suggests.
+
+Where a job looks for binaries decides whether it needs help:
+
+| Jobs | R-devel binaries |
+| --- | --- |
+| `containers`, `nold`, the ASan containers | [r-hub/repos](https://github.com/r-hub/repos), a few hundred common packages, duckdb among them. `clang23` and `clang-asan` have a repository of their own, built against libc++, since 2026-10-19 |
+| the UBSan legs, an R-devel row in `runners` | not r-hub's; assume none |
+
+r-hub's repositories follow CRAN closely. A version they have not built yet, or
+a package they do not carry, is built from source there too.
 
 `pre-install` is a shell command run just before each of those jobs
 installs the package's dependencies, so a caller can put in a binary first.
 pak keeps an installed package that satisfies `DESCRIPTION` (`upgrade =
 FALSE`), and the install that follows leaves it alone.
+It runs where that install looks: in the containers that cache their
+dependencies (`container-cache`), after the job's library is prepared and
+restored from the cache, with `R_LIBS` pointing at it, so a plain
+`install.packages()` puts the binary in that library, the restore cannot
+overwrite it, and the cache saves it with the rest. v1.59.0 ran it before
+`R_LIBS` was set, and the binary went to the user library, where pak did not
+count it (#182); install into the default library and it lands in the right
+place in every job.
 [cran.r-universe.dev](https://docs.r-universe.dev/install/binaries.html)
 builds Linux binaries of CRAN's releases for R-release and R-devel, on the
-distro the r-hub images use (`ubuntu:26.04`, "resolute") and on the runners'
-`noble`:
+runners' `noble` among others:
 
 ```r
 # tools/ci-binaries.R
 if (R.version$status != "Under development (unstable)" ||
     Sys.info()[["sysname"]] != "Linux") quit(save = "no")
+# An r-hub image has a repository of its own, built for its C++ library.
+if (any(grepl("r-hub/repos", getOption("repos"), fixed = TRUE))) quit(save = "no")
 os <- readLines("/etc/os-release")
 codename <- sub(".*=", "", grep("^VERSION_CODENAME=", os, value = TRUE))
 rv <- paste(R.version$major, sub("[.].*", "", R.version$minor), sep = ".")
@@ -291,9 +313,10 @@ repo <- sprintf("https://cran.r-universe.dev/bin/linux/%s-%s/%s/",
 install.packages("duckdb", repos = repo)
 ```
 
-The command decides which legs it applies to; a leg it does nothing for,
-such as `gcc-asan` on Fedora, falls through to the ordinary install. It does
-not run in `nosuggests`, which exists to check without the Suggests.
+The command decides which legs it applies to, and a leg it does nothing for
+falls through to the ordinary install. For a package r-hub does not carry, leave
+out the second `quit()`. It does not run in `nosuggests`, which exists to check
+without the Suggests.
 
 #### `rust: true` — R packages wrapping a Rust crate
 
@@ -377,6 +400,35 @@ and take the same input, with the same matching and the same gate. A warning
 excused here fails those jobs unless it is listed there too, so give each
 caller the same list.
 
+#### `fail-on-skips` — a skipped test is not a passed one
+
+`R CMD check` is green however many tests were skipped. A suggested package
+that failed to install on one leg, or a condition gone wrong, switches off
+part of the suite there and nothing says so. With `fail-on-skips`, a step
+after the check reads the count and the reasons testthat printed, and fails on
+any reason that is not listed:
+
+```yaml
+    with:
+      fail-on-skips: true
+      allowed-skips: |
+        On (Windows|Mac|Linux)
+        On CRAN
+```
+
+One reason per line, matched whole, as an extended regular expression.
+A listed reason that does not occur does not fail the job, as with
+`allowed-warnings`. The log lists every reason with its count.
+
+It covers the `runners`, `containers` and `nold` jobs. `nosuggests` is left
+out, because skipping is what it is there to see. It needs `test_check()` with
+its default reporter; output without testthat's count fails the job.
+
+**The containers skip what `skip_on_cran()` guards.** `setup-r` sets
+`NOT_CRAN=true` on the runners, and nothing does in the images, so those tests
+run on some legs and not on others. Set `NOT_CRAN=true` in `env` to run them
+everywhere, or list `On CRAN` to accept it.
+
 ### `coverage.yml` — Test coverage
 
 Measures test coverage with [covr](https://covr.r-lib.org/), writes a
@@ -412,6 +464,12 @@ To display the badge in your README, add the following line (replacing
 ```markdown
 ![Coverage](https://raw.githubusercontent.com/{owner}/{repo}/gh-pages/badges/coverage.svg)
 ```
+
+`env` passes `NAME=VALUE` lines to the tests of both jobs, so a test path a
+package normally skips is counted too
+([#75](https://github.com/pedrobtz/r-actions/issues/75)). They are set before
+the `native` job's instrumented build as well, so `MAKEFLAGS=-j4` builds it in
+parallel.
 
 #### `fail-under` — a floor on coverage
 
@@ -558,8 +616,9 @@ jobs:
       r-version: devel        # default
       timeout-minutes: 60     # default
       ubsan-compilers: '["clang", "gcc"]'   # default; one leg each
-      env: |                  # extra env for the check step
+      env: |                  # extra env for the install and the check
         MYPKG_SLOW_TESTS=true
+        MAKEFLAGS=-j4
       pre-install: Rscript tools/ci-binaries.R   # default empty; as in r-cmd-check.yml
       allowed-warnings: |     # default empty; as in r-cmd-check.yml
         compiled code
@@ -572,6 +631,13 @@ drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log` and fails
 on any warning not listed; the UBSan report gate is separate and unchanged.
 The `asan` job needs no list: it runs `R CMD check` itself, which fails on an
 ERROR and never on a WARNING.
+
+`env` is set before the package is installed, in every job, so
+`MAKEFLAGS=-j4` builds it in parallel on GitHub's four-core runners. Until
+v1.60.0 it came after the install, which in the `asan` job is most of the job:
+zusmt's ASan legs (OpenSMT and CaDiCaL, about 180 translation units) spent 13
+of their 15 minutes installing on one core
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
 
 #### How this maps to CRAN's checks
 
@@ -976,6 +1042,14 @@ opens. Valgrind writes into the same `.Rout` files as R, so grepping the output
 is the only way, and it is what R-hub's own container scripts do.
 When the job fails, the whole check directory is uploaded as an artifact.
 
+On a pull request the tests run under `pr-test-minutes` (5): R CMD check runs
+with `--no-tests`, still building the package and running the examples and
+vignettes under valgrind, and the testthat files then run one after another
+in a single valgrind process until the budget is spent; see
+[Pull-request budgets](#pull-request-budgets). `env` passes `NAME=VALUE`
+lines to the check and the tests, as sanitizers.yml's does
+([#75](https://github.com/pedrobtz/r-actions/issues/75)).
+
 `allowed-warnings` is [r-cmd-check.yml's](#allowed-warnings--one-warning-excused-the-rest-still-fatal):
 the check warnings that are not to fail the job, one per line. With a list,
 `error_on` drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log`
@@ -1004,6 +1078,18 @@ the check warnings that are not to fail the job, one per line. With a list,
 and fails on any warning not listed. Never list `whether package can be
 installed`: an LTO mismatch is a compiler warning, and that is where the check
 reports it.
+
+`env` passes `NAME=VALUE` lines to the build and the check, as sanitizers.yml's
+does. R CMD INSTALL runs make serially, so a package with a large amount of
+compiled code builds in parallel with `MAKEFLAGS=-j4` (GitHub's Linux runners
+have four cores); zusmt's lto took 11.2 minutes without it
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
+
+```yaml
+    with:
+      env: |                  # default empty
+        MAKEFLAGS=-j4
+```
 
 ### `gctorture.yml` — GC Torture
 
@@ -1093,9 +1179,12 @@ memory safety cost this job a great deal and tell it nothing.
 Step 100 on every merge is still the slowest job each time. Another
 split runs a wide step under a short budget on every pull request and push,
 and step 100 on a schedule, or by hand before a release.
-[`examples/gctorture.yml`](examples/gctorture.yml) does that: `quick` with
-`test-timeout-minutes: 10` on pushes and pull requests, `full` on `schedule`
-and `workflow_dispatch`, daily while in active development and weekly after.
+[`examples/gctorture.yml`](examples/gctorture.yml) does that with
+`profile: auto`: a pull request, `full-ci` included, runs `quick-step` under
+`pr-test-timeout-minutes` (10), and `schedule` and `workflow_dispatch` run
+`step`, daily while in active development and weekly after. Until v1.59.0
+`auto` meant step 100 on a `full-ci` pull request, and the example carried a
+hand-written profile expression to avoid it; that expression still works.
 
 `gh workflow run gctorture.yml --ref <branch>` runs step 100 on a branch:
 before a release, and before merging a change to `PROTECT`s or finalizers.
@@ -1172,6 +1261,19 @@ jobs:
     uses: pedrobtz/r-actions/.github/workflows/rchk.yml@v1
     with:
       fail-on-findings: true
+```
+
+`env` passes `NAME=VALUE` lines into the rchk container, through
+`docker run --env-file`, so they reach the dependency installs, the bitcode
+build and rchk itself. The image builds serially, and zusmt's run took 13 of
+its 14.2 minutes building OpenSMT and CaDiCaL on one core; `MAKEFLAGS=-j4` uses
+all four of a GitHub runner's cores
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
+
+```yaml
+    with:
+      env: |                  # default empty
+        MAKEFLAGS=-j4
 ```
 
 #### A baseline, so the gate survives its first false positive
@@ -1346,6 +1448,52 @@ whole example is [`examples/platforms.yml`](examples/platforms.yml).
 The portfolio's rule (`packages/claude/shared/ci.md`): a package's own per-OS
 checks go through this workflow, so a pull request runs at most one macOS and
 one Windows job beyond r-cmd-check's.
+
+### `exchange.yml` — written on one platform, read on every other
+
+A package that writes files promises that what one machine wrote, another
+reads. Each leg of a check matrix reads only its own files, so a 32-bit
+`long`, a byte order, an encoding or a newer R's serialization header passes
+on every leg and fails between two.
+
+Here each leg (a system and an R version) writes its files, and then each leg
+reads everybody's. The package supplies one R script, run from its root with
+the package installed:
+
+```r
+# tools/exchange.R
+args <- commandArgs(trailingOnly = TRUE)
+values <- list(numbers = c(0.1, NA, NaN), text = c("caf\u00e9", NA))
+
+if (args[[1]] == "write") {
+  for (n in names(values)) mypkg::write_it(values[[n]], file.path(args[[2]], n))
+} else {
+  for (dir in args[-1]) for (n in names(values)) {
+    stopifnot(identical(mypkg::read_it(file.path(dir, n)), values[[n]]))
+  }
+}
+```
+
+```yaml
+jobs:
+  exchange:
+    uses: pedrobtz/r-actions/.github/workflows/exchange.yml@v1
+    with:
+      profile: auto
+```
+
+Each directory is named after its leg (`exchange-windows-latest-release`), so
+a failure says who wrote the file. A leg that wrote nothing, or whose files
+did not arrive, fails the jobs that should have read them.
+
+Every leg takes two jobs. The default `legs` are R release on Linux, macOS and
+Windows, and `oldrel-4` on Linux; `quick-legs`, for `profile: quick`, are
+Windows and the old R. Set the old version to the oldest one DESCRIPTION
+allows. Other inputs: `script` (default `tools/exchange.R`), `extra-packages`
+(only hard dependencies are installed otherwise), `working-directory`,
+`timeout-minutes` and `skip-docs-only`. Call it once per run, since a second
+call would use the same artifact names. The whole example is
+[`examples/exchange.yml`](examples/exchange.yml).
 
 ### `fuzz.yml` — coverage-guided fuzzing
 
@@ -1999,7 +2147,12 @@ test directories. `mutators` picks Mull's mutators, and the default is Mull's
 own set. The summary has a per-file table of killed and surviving mutants
 and the first 200 survivors; the `mutation` artifact has them all.
 
-It is slow, so call it on a schedule or by dispatch. It is reported, never
+It is slow, so call it on a schedule or by dispatch. On a pull request,
+`pr-mutate: changed` (the default) mutates only the sources it changes, or
+builds with Mull and runs the tests unmutated when it changes none, and
+`pr-mutation-minutes` (8) stops mull-runner with a warning. A workflow that
+calls this more than once gives each job its own `artifact-name`, or every
+upload is called `mutation` and all but one are lost. It is reported, never
 gated. Some survivors are equivalent mutants that change nothing observable,
 and an allocation-failure branch survives unless the tests inject failures.
 Read the list for statements nothing checks.
@@ -2506,6 +2659,11 @@ base, not the branch alone. Across three packages that second run was 28 to
 | `valgrind.yml` | skipped | runs |
 | `cran-special.yml` | skipped | `rcnst`, `rlibro` and `vnu` |
 
+The profile chooses which checks and legs run; how long each may take on a
+pull request is the [pull-request budget](#pull-request-budgets), whatever
+the profile. A `full` pull request therefore runs `gctorture.yml` at
+`quick-step` too.
+
 The caller picks the profile, and a caller that passes nothing gets the
 workflow it had before this input existed. `auto` hands the choice to the
 shared gate, [below](#documentation-only-changes), which reads the event and
@@ -2523,8 +2681,10 @@ schedule it weekly. A merge therefore costs nothing, and the full set runs
 where someone asks for it: before a release, or once at the end of a series of
 merges. A pull
 request that touches something the quick set cannot see — a Windows-only code
-path, a Suggests guard — takes the `full-ci` label and runs in full while the
-label stays on. The examples list `labeled` and `unlabeled` among the
+path, a Suggests guard — takes the `full-ci` label and runs every check while
+the label stays on, each within its
+[pull-request budget](#pull-request-budgets). The examples list `labeled` and
+`unlabeled` among the
 `pull_request` types so that adding or removing a label starts a new run. Any
 label starts one, and the concurrency group below cancels the one it replaces.
 Callers that keep a `push:` trigger and want the old behaviour, full on every push to main, can write
@@ -2542,6 +2702,79 @@ full.
 
 Anything other than `quick` runs full, so a typo costs minutes rather than
 coverage.
+
+#### Pull-request budgets
+
+**A pull request gets a pull-request budget whatever its labels.** `full-ci`
+widens *what* runs — `profile: auto` resolves to `full`, so the full
+matrix, the ASan containers, valgrind and cran-special all run — but every
+job stays inside a budget sized for a pull request, aiming at ten minutes. The
+full-strength budgets run on `schedule` and `workflow_dispatch` only, which is
+also how a release commit gets its full run
+(`gh workflow run <caller> --ref <branch>`). Nothing changes on those two
+events.
+
+Before v1.59.0 the label handed a pull request the schedule's budgets, and
+maintainers waited hours on it: zukomp's libFuzzer job took 3 h 32 min on a
+`full-ci` pull request, zucbor's valgrind 43 minutes and its allocation
+sweep 17.5, zuhttp's gctorture at step 100 18
+([#179](https://github.com/pedrobtz/r-actions/issues/179)).
+
+| Workflow | On a pull request, `full-ci` included | Input (default; 0 turns it off) |
+|---|---|---|
+| every workflow with a job timeout | the job timeout is the smaller of `timeout-minutes` and this, so a slow or stuck job fails rather than holding the pull request | `pr-timeout-minutes` (15) |
+| `gctorture.yml` | `quick-step`, never `step`, under a test budget that fails red | `pr-test-timeout-minutes` (10) |
+| `fuzz.yml` | at most this many seconds of fuzzing | `pr-max-total-time` (120) |
+| `valgrind.yml` | R CMD check `--use-valgrind --no-tests`, then the testthat files one by one under valgrind until the budget is spent | `pr-test-minutes` (5) |
+| `cran-special.yml` | rcnst the same way; rlibro and vnu unchanged | `pr-test-minutes` (5) |
+| `alloc-failure.yml` | every k-th allocation, k chosen to fit, spread over the whole range; `min-target-hits` scaled to the share swept | `pr-sweep-minutes` (6) |
+| `mutation.yml` | the changed sources only, or build-only when none changed; mull-runner stopped at the budget with a warning | `pr-mutate` (`changed`), `pr-mutation-minutes` (8) |
+| `sanitizers.yml` | each UBSan leg builds the package once, inside R CMD check, and verifies that build | — |
+| `r-cmd-check.yml`, `sanitizers.yml` | the R-hub container legs (`containers`, `asan`) restore their dependencies from the cache, newest entry for the image, R version and DESCRIPTION; a schedule and a dispatch install afresh and save | `container-cache` (true) |
+
+Each budget shortens rather than drops: a pull request still runs every kind
+of check it ran before. What it gives up, and where that goes:
+
+- **valgrind and rcnst** run the files a pull request touches first — the
+  changed `tests/testthat/test-*.R` and the `test-<name>.R` of each changed
+  `R/` or `src/` file — and then the rest in an order that rotates with the
+  run number, so successive pushes reach different files. The step summary
+  lists the files that ran and the ones not reached. A package whose `tests/`
+  holds scripts other than `testthat.R`, or whose `testthat.R` does more than
+  load packages and call `test_check()`, runs its whole suite as before.
+- **alloc-failure** samples positions across the range rather than sweeping
+  its first few, so a pull request still reaches the late allocations.
+- **mutation** on a pull request mutates what it changed, which is the
+  question a pull request asks; the schedule mutates everything.
+- **gctorture**: a finding only step 100 makes lands at the next scheduled
+  run, or the dispatch before a release.
+
+A caller that already chose per event — zukomp, zuhttp and the others that
+pass `github.event_name == 'pull_request' && 15 || 90` and the like — keeps
+working: its pull-request values are already inside the caps, so the caps
+change nothing for it, and those expressions can now be dropped. To keep a
+longer pull-request run for one job, set its input to 0.
+
+#### Container installs: P3M first, retried
+
+The R-hub container legs (`r-cmd-check.yml`'s `containers`, `nosuggests` and
+`nold`, `sanitizers.yml`'s `asan`, `analyzers.yml`) install their
+dependencies from P3M's source repository
+(`https://packagemanager.posit.co/cran/latest`) in place of the image's CRAN
+mirror, and retry an install that failed on a download, up to three times,
+the last from the image's own CRAN. A compile error is not retried.
+`threadcheck.yml` and the default of `arch.yml`'s dependency command do the
+same. `threadcheck.yml` fails when a download still fails on the last attempt,
+and does not go on to the tests without the package.
+
+This is a rule for every job here: packages come from P3M, and
+cloud.r-project.org is only what a failed download falls back to. Jobs on a
+runner get it from `r-lib/actions/setup-r`, which uses P3M by default.
+`tests/lint-workflows.py` fails on a job that does otherwise.
+
+On 30 December 2026 clang23 failed in five packages within seconds of asking
+cloud.r-project.org for a version released that day, while the runner legs,
+on P3M, did not ([#106](https://github.com/pedrobtz/r-actions/issues/106)).
 
 #### Cancel what a new push supersedes
 
@@ -2705,7 +2938,7 @@ A label on a pull request can ask for less, or for more:
 
 | Label | Effect on the pull request's runs |
 |---|---|
-| `full-ci` | `profile: auto` resolves to `full`; overrides every label below |
+| `full-ci` | `profile: auto` resolves to `full`, so every check and leg runs, each within its [pull-request budget](#pull-request-budgets); overrides every label below |
 | `ci:docs` | treated as a documentation-only change: every gated job is skipped, `r-cmd-check`'s included; outranks `ci:minimal` |
 | `ci:minimal` | treated as a metadata change: r-cmd-check runs its `quick-runners` legs and every other gated job is skipped |
 | `skip-ci:<workflow>` | every job in that workflow is skipped — `skip-ci:fuzz`, `skip-ci:valgrind`, `skip-ci:r-cmd-check`. The name is the reusable workflow's file name without `.yml`, or the `name` a caller gives `changes.yml` |

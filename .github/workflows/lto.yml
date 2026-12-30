@@ -1,6 +1,21 @@
 on:
   workflow_call:
     inputs:
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: >
           Job timeout. Without one, a hung build or test holds the runner
@@ -24,6 +39,25 @@ on:
         type: boolean
         required: false
         default: true
+      env:
+        description: >
+          Extra environment variables for the build and the check, one
+          NAME=VALUE per line, as sanitizers.yml and valgrind.yml take them.
+          Lines starting with # are ignored. The case it was added for is a
+          parallel build: R CMD INSTALL runs make serially, and zusmt's lto
+          (OpenSMT and CaDiCaL, about 180 translation units) took 11.2
+          minutes, 10.0 of them in the check (r-actions#179). GitHub's Linux
+          runners have four cores:
+
+              env: |
+                MAKEFLAGS=-j4
+
+          Empty by default, which builds serially as before.
+
+          Do not put secrets here: workflow inputs are not masked in logs.
+        type: string
+        required: false
+        default: ""
       allowed-warnings:
         description: >
           R CMD check warnings that are known, understood, and not to fail
@@ -365,7 +399,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
@@ -390,6 +424,20 @@ jobs:
         run: |
           mkdir -p ~/.R
           printf 'LTO = -flto\nLTO_FC = -flto\n' >> ~/.R/Makevars
+
+      - name: Apply caller environment
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
 
       - name: Run R CMD check with LTO
         shell: Rscript {0}

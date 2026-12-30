@@ -23,8 +23,9 @@ on:
           installs the package's dependencies: in the UBSan legs and the ASan
           containers. It is for what the dependency step would otherwise build
           from source and cannot build in time: a heavy Suggests with no
-          binary for R-devel, such as duckdb, taken as a binary from
-          r-universe. pak keeps an installed package that
+          binary for R-devel, such as duckdb in the UBSan legs, taken as a
+          binary from r-universe. The ASan containers get R-devel binaries from
+          r-hub's repositories; see "pre-install" in the README. pak keeps an installed package that
           satisfies DESCRIPTION, so the later install leaves it alone.
           Typically `Rscript tools/ci-binaries.R`. The command decides for
           itself which jobs it applies to (by R version, OS or distro), and a
@@ -36,12 +37,17 @@ on:
         default: ""
       env:
         description: >
-          Extra environment variables for the check step, one NAME=VALUE per
-          line. Exists so a caller can opt into test paths that are normally
-          skipped -- an exhaustive sweep behind a package's own
-          PKG_SLOW_TESTS flag, say. Without it a caller who wants that has to
-          copy this whole job, and a copied sanitizer job is one that stops
-          being maintained.
+          Extra environment variables for the package's install and its
+          check, one NAME=VALUE per line, in every job. Exists so a caller
+          can opt into test paths that are normally skipped -- an exhaustive
+          sweep behind a package's own PKG_SLOW_TESTS flag, say. Without it a
+          caller who wants that has to copy this whole job, and a copied
+          sanitizer job is one that stops being maintained.
+
+          MAKEFLAGS=-j4 here builds the package in parallel on GitHub's
+          four-core runners. Since v1.60.0 the variables are set before the
+          package is installed; until then they reached the ASan jobs' run
+          but not their install, which was most of the job (r-actions#179).
 
           Do not put secrets here: workflow inputs are not masked in logs.
         type: string
@@ -54,6 +60,21 @@ on:
         type: string
         required: false
         default: devel
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: >
           Job timeout in minutes. An instrumented build is several times
@@ -218,6 +239,20 @@ on:
         type: string
         required: false
         default: '["clang-asan", "gcc-asan"]'
+      container-cache:
+        description: >
+          Keep the `asan` job's installed dependencies in the Actions cache
+          between runs, one entry per image, R version and DESCRIPTION,
+          renewed weekly, as r-cmd-check.yml's `container-cache` does for its
+          containers. A pull request restores the newest entry and installs
+          only what is missing; a schedule and a manual dispatch install
+          everything afresh and save it. zuhttp's gcc-asan leg spent 466 s
+          installing dependencies from source on a `full-ci` pull request
+          (r-actions#179). The cache is a library of its own, put first on
+          the library path.
+        type: boolean
+        required: false
+        default: true
       asan-run:
         description: >
           Shell command for the `asan` job to run instead of `R CMD check`.
@@ -627,7 +662,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     name: ubsan (${{ matrix.compiler }})
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     strategy:
       fail-fast: false
@@ -663,6 +698,7 @@ jobs:
           http-user-agent: release
 
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:
@@ -848,6 +884,25 @@ jobs:
           echo "--- ${SUPPRESSIONS} ---"
           cat "${GITHUB_WORKSPACE}/${SUPPRESSIONS}"
 
+      # Before the install, after the flag and reporting steps: the caller's
+      # env reaches the build (MAKEFLAGS=-j4, say), and a caller's
+      # UBSAN_OPTIONS still overrides this job's. It ran after the install
+      # until v1.60.0, so a caller's MAKEFLAGS reached only R CMD check's
+      # own build (r-actions#179).
+      - name: Apply caller environment
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+
       # Verify the detector actually got built in, rather than trusting that
       # passing a flag made it so. This checks the *installed* .so, not the
       # build log: the log records the command that was meant to produce the
@@ -855,7 +910,16 @@ jobs:
       #
       # A package with no compiled code has nothing to instrument, and says
       # so rather than failing.
+      #
+      # On a pull request this install is skipped and the step after the
+      # check verifies the check's own install instead: the same objects,
+      # built once rather than twice. For a package with a large vendored
+      # tree the second build is most of the job -- zusmt's gcc leg spent
+      # 431 s here before an 893 s check (r-actions#179). A schedule and a
+      # dispatch keep the install first, so an uninstrumented build fails in
+      # minutes rather than after the whole check.
       - name: Install and verify instrumentation
+        if: ${{ !startsWith(github.event_name, 'pull_request') }}
         run: |
           set -euo pipefail
           if [ ! -d src ]; then
@@ -885,20 +949,6 @@ jobs:
             echo "No shared object was installed; nothing to verify." >&2
             exit 1
           fi
-
-      - name: Apply caller environment
-        if: inputs.env != ''
-        env:
-          CALLER_ENV: ${{ inputs.env }}
-        run: |
-          set -euo pipefail
-          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
-            case "$line" in
-              ''|'#'*) continue ;;
-              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
-              *) echo "Ignoring malformed env line: $line" >&2 ;;
-            esac
-          done
 
       - name: Run R CMD check with sanitizers
         shell: Rscript {0}
@@ -971,6 +1021,36 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
+      # A pull request's verification, of the install R CMD check made
+      # (see "Install and verify instrumentation"). Runs after a failed check
+      # too: an uninstrumented build is the first thing to know about.
+      - name: Verify the checked build is instrumented
+        if: ${{ !cancelled() && startsWith(github.event_name, 'pull_request') }}
+        run: |
+          set -euo pipefail
+          if [ ! -d src ]; then
+            echo "No src/ directory: nothing to instrument."
+            exit 0
+          fi
+          found=0
+          for so in check/*.Rcheck/*/libs/*.so; do
+            [ -e "$so" ] || continue
+            found=1
+            echo "== $so"
+            if { nm -D "$so" 2>/dev/null; nm "$so" 2>/dev/null; } \
+                 | grep -q '__ubsan'; then
+              echo "   ok: UBSan runtime is referenced"
+            else
+              echo "   FAIL: no __ubsan* symbols; the build was not instrumented" >&2
+              echo "   (flags must reach the compiler via ~/.R/Makevars, not the environment)" >&2
+              exit 1
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "R CMD check installed no shared object; nothing to verify." >&2
+            exit 1
+          fi
+
       # The gate. Runs whether or not the check passed: a finding that also
       # broke a test should still be reported as the finding, not only as
       # the test.
@@ -1042,7 +1122,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (inputs.asan && needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     strategy:
       fail-fast: false
@@ -1073,7 +1153,42 @@ jobs:
         with:
           persist-credentials: false
 
+      # A library of the job's own, first on the path; see container-cache.
+      - name: Prepare the dependency library
+        id: deps-lib
+        if: inputs.container-cache
+        shell: bash
+        run: |
+          set -eu
+          lib="${HOME}/r-actions-deps"
+          mkdir -p "$lib"
+          echo "R_LIBS=${lib}" >> "$GITHUB_ENV"
+          echo "path=${lib}" >> "$GITHUB_OUTPUT"
+          echo "r=$(Rscript -e 'cat(R.version$major, R.version$minor, sep = ".")')" >> "$GITHUB_OUTPUT"
+          echo "rev=$(Rscript -e 'cat(R.version[["svn rev"]])')" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # A pull request restores; a schedule and a dispatch install afresh.
+      - name: Restore the dependencies
+        id: deps-cache
+        if: inputs.container-cache && startsWith(github.event_name, 'pull_request')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps-lib.outputs.path }}
+          key: r-actions-asan-deps-${{ matrix.container }}-${{ inputs.asan-dependencies }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}
+          restore-keys: |
+            r-actions-asan-deps-${{ matrix.container }}-${{ inputs.asan-dependencies }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-
+            r-actions-asan-deps-${{ matrix.container }}-${{ inputs.asan-dependencies }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-
+            r-actions-asan-deps-${{ matrix.container }}-${{ inputs.asan-dependencies }}-${{ steps.deps-lib.outputs.r }}-
+
+      # After the dependency library is prepared and restored, not before
+      # (#182): R_LIBS points at it from here on, so what the command
+      # installs lands in the library pak counts and the cache saves, and
+      # the restore cannot overwrite it. Before, a duckdb binary went to the
+      # user library, pak did not count it, and built it from source for
+      # 39.5 minutes on clang23 (zutable, 2026-12-30).
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:
@@ -1095,8 +1210,45 @@ jobs:
           ALL_DEPENDENCIES: ${{ inputs.asan-dependencies }}
         run: |
           set -eu
+          # pak in an R-hub container, from P3M's source repository first and
+          # cloud.r-project.org on the last try, retried on a download failure only
+          # (#106). On 30 December 2026 clang23 failed "Install dependencies" in five
+          # packages within 3 s of asking cloud.r-project.org for a version released
+          # that day (fs 2.1.0, collapse 2.1.9); the runner legs, on P3M, never did.
+          # A compile error is not retried: it would fail the same way.
+          ra_pak() {
+            local attempt cran status log
+            log=$(mktemp)
+            for attempt in 1 2 3; do
+              cran=https://packagemanager.posit.co/cran/latest
+              [ "$attempt" -lt 3 ] || cran=""
+              status=0
+              RA_CRAN="$cran" RA_EXPR="$1" Rscript -e '
+                cran <- Sys.getenv("RA_CRAN")
+                if (nzchar(cran)) { r <- getOption("repos"); r[["CRAN"]] <- cran; options(repos = r) }
+                message("repos: ", paste(names(getOption("repos")), getOption("repos"), sep = " = ", collapse = ", "))
+                eval(parse(text = Sys.getenv("RA_EXPR")))' > "$log" 2>&1 || status=$?
+              cat "$log"
+              [ "$status" -ne 0 ] || return 0
+              if ! grep -qiE 'Failed to download|Could not resolve|Timeout was reached|Connection (reset|refused|timed out)|HTTP error|curl error|SSL connect' "$log"; then
+                return "$status"
+              fi
+              [ "$attempt" -lt 3 ] || break
+              echo "::warning::a download failed (attempt ${attempt} of 3); retrying in $((attempt * 15)) s$([ "$attempt" -eq 2 ] && echo ', from cloud.r-project.org')"
+              sleep $((attempt * 15))
+            done
+            return "$status"
+          }
           if [ "$ALL_DEPENDENCIES" = "true" ]; then deps=TRUE; else deps=NA; fi
-          Rscript -e "pak::local_install_deps('.', dependencies = ${deps}, upgrade = FALSE)"
+          ra_pak "pak::local_install_deps('.', dependencies = ${deps}, upgrade = FALSE)"
+
+      - name: Save the dependencies
+        if: inputs.container-cache && steps.deps-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps-lib.outputs.path }}
+          key: r-actions-asan-deps-${{ matrix.container }}-${{ inputs.asan-dependencies }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}
 
       # After the dependencies, deliberately: they are built with the image's
       # own flags, and there is nothing to learn from a suggested package's
@@ -1244,6 +1396,24 @@ jobs:
           echo "--- ${SUPPRESSIONS} ---"
           cat "${GITHUB_WORKSPACE}/${SUPPRESSIONS}"
 
+      # Before the install, which is most of this job: zusmt's (OpenSMT and
+      # CaDiCaL, about 180 translation units) took 13 of its 15 minutes in
+      # it on one core, because this step ran after it until v1.60.0 and the
+      # caller's MAKEFLAGS=-j4 never reached the build (r-actions#179).
+      - name: Apply caller environment
+        if: inputs.env != ''
+        env:
+          CALLER_ENV: ${{ inputs.env }}
+        run: |
+          set -eu
+          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) continue ;;
+              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
+              *) echo "Ignoring malformed env line: $line" >&2 ;;
+            esac
+          done
+
       # --preclean matters. An object file left in src/ that is newer than its
       # source is reused, the sanitizer flags then reach only the link step,
       # and the result is a green job on a build with no instrumentation in
@@ -1290,20 +1460,6 @@ jobs:
             exit 1
           fi
 
-      - name: Apply caller environment
-        if: inputs.env != ''
-        env:
-          CALLER_ENV: ${{ inputs.env }}
-        run: |
-          set -eu
-          printf '%s\n' "$CALLER_ENV" | while IFS= read -r line; do
-            case "$line" in
-              ''|'#'*) continue ;;
-              *=*) printf '%s\n' "$line" >> "$GITHUB_ENV" ;;
-              *) echo "Ignoring malformed env line: $line" >&2 ;;
-            esac
-          done
-
       # ASan aborts on a memory error, so a finding is usually a non-zero
       # exit. The grep is for the cases where it is not: a diagnostic from a
       # subprocess that R CMD check records as an ordinary test failure, or a
@@ -1326,7 +1482,9 @@ jobs:
           # left R_LIBS pointing nowhere and handed UBSan a suppressions file
           # it could not open -- which aborts every instrumented process.
           # ASAN_LIB is a literal container path, so it has no such problem.
-          export R_LIBS="$ASAN_LIB"
+          # The dependency library (container-cache), when there is one, stays
+          # on the path after it.
+          export R_LIBS="${ASAN_LIB}${R_LIBS:+:${R_LIBS}}"
           # No halt_on_error here, as in the runner job: this job reads the
           # log afterwards instead, and "runtime error:" in that pattern is
           # what makes a UBSan finding fail the job. Not log_path, unlike the

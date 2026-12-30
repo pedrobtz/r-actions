@@ -92,6 +92,23 @@ on:
         type: string
         required: false
         default: '["clang23", "ubuntu-clang", "ubuntu-gcc16"]'
+      container-cache:
+        description: >
+          Keep the `containers` job's installed dependencies in the Actions
+          cache between runs, one entry per image, DESCRIPTION and R-devel
+          build, renewed weekly. A pull request restores it and installs
+          only what is missing, from the newest entry for the same image, R
+          version and DESCRIPTION; a schedule and a manual dispatch install
+          everything afresh and save the result, so they still check against
+          today's CRAN and refresh what pull requests restore.
+
+          The images get no binaries that fit: clang23 built all 75 of
+          decimal's dependencies from source, arrow alone in 20 minutes, on
+          every push (r-actions#179). The cache holds a library of its own,
+          put first on the library path, never the image's.
+        type: boolean
+        required: false
+        default: true
       container-makevars:
         description: >
           Lines appended to a user Makevars for the `containers` job's check
@@ -345,6 +362,21 @@ on:
         type: string
         required: false
         default: '["clang23"]'
+      pr-timeout-minutes:
+        description: >
+          The job timeout on a pull request: the smaller of this and
+          `timeout-minutes` applies there, whatever the pull request's
+          labels, so a job that should take a few minutes fails at this
+          limit rather than holding the pull request for the whole of a
+          budget sized for the schedule. A schedule, a manual dispatch and a
+          push keep `timeout-minutes` alone. 0 turns the cap off.
+
+          Every pull-request job here aims at ten minutes, `full-ci`
+          included; 15 leaves a slow runner room and still fails a stuck
+          job. See "Pull-request budgets" in the README.
+        type: number
+        required: false
+        default: 15
       timeout-minutes:
         description: Job timeout in minutes, for each job.
         type: number
@@ -357,8 +389,9 @@ on:
           and `nold` jobs, and not in `nosuggests`, which exists to check
           without the Suggests. It is for what the dependency step would
           otherwise build from source and cannot build in time: a heavy
-          Suggests with no binary for R-devel, such as duckdb, taken as a
-          binary from r-universe. pak keeps an installed package that
+          Suggests the job's repository has no binary of, taken as a binary
+          from r-universe. The containers and `nold` get R-devel binaries from
+          r-hub's repositories; see "pre-install" in the README. pak keeps an installed package that
           satisfies DESCRIPTION, so the later install leaves it alone.
           Typically `Rscript tools/ci-binaries.R`. The command decides for
           itself which jobs it applies to (by R version, OS or distro), and a
@@ -450,6 +483,31 @@ on:
           whose vendored sources are fetched at configure time, or which
           sets NOT_CRAN so cargo resolves online, emits that string on every
           build and so warns on every leg.
+        type: string
+        required: false
+        default: ""
+      fail-on-skips:
+        description: >
+          Fail the job when the testthat suite skipped a test for a reason
+          that is not in `allowed-skips`. For the `runners`, `containers` and
+          `nold` jobs; `nosuggests` skips on purpose.
+
+          A skipped test is green, so a package missing from one leg, or a
+          condition gone wrong, can switch off part of the suite without
+          anyone noticing. Needs testthat's own check output (`test_check()`
+          with the default reporter); a suite whose output has no test count
+          fails, because nothing would have been checked.
+        type: boolean
+        required: false
+        default: false
+      allowed-skips:
+        description: >
+          Skip reasons that are expected, for `fail-on-skips`: one per line,
+          matched against the reason in testthat's "Skipped tests" list as an
+          extended regular expression anchored at both ends. Blank lines and
+          #-comments are ignored. `On CRAN` is the reason `skip_on_cran()`
+          gives, and the containers do not set NOT_CRAN: list it, or set
+          `NOT_CRAN=true` in `env` to run those tests there too.
         type: string
         required: false
         default: ""
@@ -763,7 +821,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.docs-only != 'true' || needs.changes.outputs.scope == 'metadata') && (((needs.changes.outputs.profile == 'quick' || needs.changes.outputs.scope == 'metadata') && inputs.quick-runners || inputs.runners) != '[]') }}
     runs-on: ${{ matrix.config.os }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: ${{ matrix.config.os }} (${{ matrix.config.r }})
 
@@ -833,6 +891,7 @@ jobs:
           http-user-agent: ${{ matrix.config.http-user-agent }}
 
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:
@@ -981,11 +1040,86 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
+      # A skipped test is green in the check, so this reads the counts and the
+      # reasons testthat printed. tests/check-skips.sh runs this script on
+      # output testthat really wrote.
+      - name: Fail on any unexpected skipped test
+        if: inputs.fail-on-skips
+        shell: bash
+        env:
+          ALLOWED: ${{ inputs.allowed-skips }}
+        run: |
+          set -eu
+
+          # tests/, or tests_x64/ and tests_i386/ where R checks two
+          # architectures. Each file is the output of one tests/*.R.
+          found=0 skipped=0 list=$(mktemp)
+          for out in check/*.Rcheck/tests*/*.Rout; do
+            grep -q '^\[ FAIL [0-9]* | WARN [0-9]* | SKIP [0-9]* | PASS [0-9]* \]' "$out" 2>/dev/null || continue
+            found=1
+            # One line per reason: "<count><TAB><reason>". testthat wraps an
+            # entry at the console width, with two spaces before the rest, and
+            # its bullet is "*" in a C locale.
+            awk '
+              function flush(  n) {
+                if (entry == "") return
+                if (match(entry, / \([0-9]+\):( |$)/)) {
+                  n = substr(entry, RSTART + 2) + 0
+                  print n "\t" substr(entry, 1, RSTART - 1)
+                }
+                entry = ""
+              }
+              { sub(/\r$/, "") }
+              /^(══|==) / { flush(); on = ($0 ~ /^(══|==) Skipped tests/); next }
+              /^\[ FAIL / { flush(); on = 0; next }
+              on && /^(•|\*) / { flush(); entry = $0; sub(/^(•|\*) /, "", entry); next }
+              on && /^  / { sub(/^ +/, ""); entry = entry " " $0 }
+              END { flush() }
+            ' "$out" >> "$list"
+            # The count is printed before and after the list: once per suite.
+            n=$(tr -d '\r' < "$out" | awk '
+              /^\[ FAIL [0-9]+ .*\]$/ { last = $9 }
+              /^> / { sum += last; last = 0 }
+              END { print sum + last }')
+            skipped=$((skipped + n))
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::fail-on-skips: no testthat count in check/*.Rcheck/tests/*.Rout, so nothing says whether tests were skipped"
+            exit 1
+          fi
+          listed=$(awk -F '\t' '{ n += $1 } END { print n + 0 }' "$list")
+          if [ "$listed" != "$skipped" ]; then
+            echo "::error::fail-on-skips: testthat counted $skipped skipped tests and gave reasons for $listed"
+            exit 1
+          fi
+          if [ "$skipped" = 0 ]; then
+            echo "No test was skipped."
+            exit 0
+          fi
+          echo "--- skipped tests, by reason ---"
+          cat "$list"
+
+          pattern=$(printf '%s\n' "$ALLOWED" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | grep -v '^#' | grep -v '^$' \
+            | paste -sd '|' - || true)
+          if [ -n "$pattern" ]; then
+            unexpected=$(grep -Ev "^[0-9]+"$'\t'"(${pattern})$" "$list" || true)
+          else
+            unexpected=$(cat "$list")
+          fi
+          if [ -n "$unexpected" ]; then
+            echo "::error::Tests were skipped for reasons not in allowed-skips"
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+          echo "Every skip is in the allow-list."
+
   containers:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && ((needs.changes.outputs.profile == 'quick' && inputs.quick-containers || inputs.containers) != '[]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: ${{ matrix.container }}
 
@@ -1046,7 +1180,48 @@ jobs:
           $(R CMD config CC) $(R CMD config CFLAGS) -dM -E /tmp/probe.c \
             | grep -E '__STDC_VERSION__|__clang_major__|^#define __GNUC__' || true
 
+      # A library of the job's own, first on the path, so that what the
+      # cache holds is the dependencies alone and never the image's library.
+      # The key names the image, the R version, the DESCRIPTION, the week
+      # and the R-devel build; a schedule and a dispatch start afresh.
+      - name: Prepare the dependency library
+        id: deps-lib
+        if: inputs.container-cache
+        shell: bash
+        run: |
+          set -eu
+          lib="${HOME}/r-actions-deps"
+          mkdir -p "$lib"
+          echo "R_LIBS=${lib}" >> "$GITHUB_ENV"
+          echo "path=${lib}" >> "$GITHUB_OUTPUT"
+          echo "r=$(Rscript -e 'cat(R.version$major, R.version$minor, sep = ".")')" >> "$GITHUB_OUTPUT"
+          echo "rev=$(Rscript -e 'cat(R.version[["svn rev"]])')" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # A pull request restores; a schedule and a dispatch install afresh.
+      - name: Restore the dependencies
+        id: deps-cache
+        if: inputs.container-cache && startsWith(github.event_name, 'pull_request')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps-lib.outputs.path }}
+          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}
+          # R-devel's revision moves daily, so an exact hit is rare: the
+          # newest entry for the same R version and DESCRIPTION will do, and
+          # pak installs what it lacks.
+          restore-keys: |
+            r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-
+            r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-
+            r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-
+
+      # After the dependency library is prepared and restored, not before
+      # (#182): R_LIBS points at it from here on, so what the command
+      # installs lands in the library pak counts and the cache saves, and
+      # the restore cannot overwrite it. Before, a duckdb binary went to the
+      # user library, pak did not count it, and built it from source for
+      # 39.5 minutes on clang23 (zutable, 2026-12-30).
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:
@@ -1061,8 +1236,47 @@ jobs:
       - name: Install dependencies
         run: |
           set -eu
-          Rscript -e 'pak::local_install_deps(".", dependencies = TRUE, upgrade = FALSE)'
-          Rscript -e 'pak::pkg_install("any::rcmdcheck", upgrade = FALSE)'
+          # pak in an R-hub container, from P3M's source repository first and
+          # cloud.r-project.org on the last try, retried on a download failure only
+          # (#106). On 30 December 2026 clang23 failed "Install dependencies" in five
+          # packages within 3 s of asking cloud.r-project.org for a version released
+          # that day (fs 2.1.0, collapse 2.1.9); the runner legs, on P3M, never did.
+          # A compile error is not retried: it would fail the same way.
+          ra_pak() {
+            local attempt cran status log
+            log=$(mktemp)
+            for attempt in 1 2 3; do
+              cran=https://packagemanager.posit.co/cran/latest
+              [ "$attempt" -lt 3 ] || cran=""
+              status=0
+              RA_CRAN="$cran" RA_EXPR="$1" Rscript -e '
+                cran <- Sys.getenv("RA_CRAN")
+                if (nzchar(cran)) { r <- getOption("repos"); r[["CRAN"]] <- cran; options(repos = r) }
+                message("repos: ", paste(names(getOption("repos")), getOption("repos"), sep = " = ", collapse = ", "))
+                eval(parse(text = Sys.getenv("RA_EXPR")))' > "$log" 2>&1 || status=$?
+              cat "$log"
+              [ "$status" -ne 0 ] || return 0
+              if ! grep -qiE 'Failed to download|Could not resolve|Timeout was reached|Connection (reset|refused|timed out)|HTTP error|curl error|SSL connect' "$log"; then
+                return "$status"
+              fi
+              [ "$attempt" -lt 3 ] || break
+              echo "::warning::a download failed (attempt ${attempt} of 3); retrying in $((attempt * 15)) s$([ "$attempt" -eq 2 ] && echo ', from cloud.r-project.org')"
+              sleep $((attempt * 15))
+            done
+            return "$status"
+          }
+          ra_pak 'pak::local_install_deps(".", dependencies = TRUE, upgrade = FALSE)'
+          ra_pak 'pak::pkg_install("any::rcmdcheck", upgrade = FALSE)'
+
+      # Saved by any run that did not restore an exact match, the pull
+      # request that built it included, so the next push starts from it.
+      - name: Save the dependencies
+        if: inputs.container-cache && steps.deps-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps-lib.outputs.path }}
+          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}
 
       - name: Apply caller environment
         if: inputs.env != ''
@@ -1218,6 +1432,81 @@ jobs:
 
           echo "No warnings outside the allow-list."
 
+      # A skipped test is green in the check, so this reads the counts and the
+      # reasons testthat printed. tests/check-skips.sh runs this script on
+      # output testthat really wrote.
+      - name: Fail on any unexpected skipped test
+        if: inputs.fail-on-skips
+        shell: bash
+        env:
+          ALLOWED: ${{ inputs.allowed-skips }}
+        run: |
+          set -eu
+
+          # tests/, or tests_x64/ and tests_i386/ where R checks two
+          # architectures. Each file is the output of one tests/*.R.
+          found=0 skipped=0 list=$(mktemp)
+          for out in check/*.Rcheck/tests*/*.Rout; do
+            grep -q '^\[ FAIL [0-9]* | WARN [0-9]* | SKIP [0-9]* | PASS [0-9]* \]' "$out" 2>/dev/null || continue
+            found=1
+            # One line per reason: "<count><TAB><reason>". testthat wraps an
+            # entry at the console width, with two spaces before the rest, and
+            # its bullet is "*" in a C locale.
+            awk '
+              function flush(  n) {
+                if (entry == "") return
+                if (match(entry, / \([0-9]+\):( |$)/)) {
+                  n = substr(entry, RSTART + 2) + 0
+                  print n "\t" substr(entry, 1, RSTART - 1)
+                }
+                entry = ""
+              }
+              { sub(/\r$/, "") }
+              /^(══|==) / { flush(); on = ($0 ~ /^(══|==) Skipped tests/); next }
+              /^\[ FAIL / { flush(); on = 0; next }
+              on && /^(•|\*) / { flush(); entry = $0; sub(/^(•|\*) /, "", entry); next }
+              on && /^  / { sub(/^ +/, ""); entry = entry " " $0 }
+              END { flush() }
+            ' "$out" >> "$list"
+            # The count is printed before and after the list: once per suite.
+            n=$(tr -d '\r' < "$out" | awk '
+              /^\[ FAIL [0-9]+ .*\]$/ { last = $9 }
+              /^> / { sum += last; last = 0 }
+              END { print sum + last }')
+            skipped=$((skipped + n))
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::fail-on-skips: no testthat count in check/*.Rcheck/tests/*.Rout, so nothing says whether tests were skipped"
+            exit 1
+          fi
+          listed=$(awk -F '\t' '{ n += $1 } END { print n + 0 }' "$list")
+          if [ "$listed" != "$skipped" ]; then
+            echo "::error::fail-on-skips: testthat counted $skipped skipped tests and gave reasons for $listed"
+            exit 1
+          fi
+          if [ "$skipped" = 0 ]; then
+            echo "No test was skipped."
+            exit 0
+          fi
+          echo "--- skipped tests, by reason ---"
+          cat "$list"
+
+          pattern=$(printf '%s\n' "$ALLOWED" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | grep -v '^#' | grep -v '^$' \
+            | paste -sd '|' - || true)
+          if [ -n "$pattern" ]; then
+            unexpected=$(grep -Ev "^[0-9]+"$'\t'"(${pattern})$" "$list" || true)
+          else
+            unexpected=$(cat "$list")
+          fi
+          if [ -n "$unexpected" ]; then
+            echo "::error::Tests were skipped for reasons not in allowed-skips"
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+          echo "Every skip is in the allow-list."
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
         continue-on-error: true
@@ -1254,7 +1543,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (inputs.nosuggests && needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: nosuggests
 
@@ -1291,11 +1580,75 @@ jobs:
           rustc --version
           cargo --version
 
+      # A package in both a hard field and Suggests, and not on CRAN: with
+      # `dependencies = NA`, pak drops the `Remotes` entry with the Suggests
+      # and fails with "Can't find package called zuarrow" (zucsv, whose
+      # tests use the package it links). So pak is given a copy of
+      # DESCRIPTION whose Suggests leave out what a hard field already asks
+      # for. The set installed is the same, and without such an overlap
+      # pak reads the checkout, as before.
+      - name: Find where pak reads the hard dependencies
+        id: hard-deps
+        shell: Rscript {0}
+        run: |
+          d <- read.dcf("DESCRIPTION")
+          entries <- function(fields) {
+            x <- d[1, intersect(fields, colnames(d))]
+            x <- trimws(unlist(strsplit(x[!is.na(x)], ",")))
+            x[nzchar(x)]
+          }
+          name <- function(x) trimws(sub("[(].*", "", x))
+          sug <- entries("Suggests")
+          both <- name(sug) %in% name(entries(c("Depends", "Imports", "LinkingTo")))
+          root <- "."
+          if (any(both) && "Remotes" %in% colnames(d)) {
+            root <- file.path(Sys.getenv("RUNNER_TEMP"), "hard-deps")
+            dir.create(root, showWarnings = FALSE)
+            d <- if (all(both)) d[, colnames(d) != "Suggests", drop = FALSE] else {
+              d[1, "Suggests"] <- paste(sug[!both], collapse = ", ")
+              d
+            }
+            write.dcf(d, file.path(root, "DESCRIPTION"))
+            cat("Hard dependencies also in Suggests:", name(sug[both]), "\n")
+          }
+          cat("root=", root, "\n", sep = "", file = Sys.getenv("GITHUB_OUTPUT"), append = TRUE)
+
       - name: Install hard dependencies only
+        env:
+          ROOT: ${{ steps.hard-deps.outputs.root }}
         run: |
           set -eu
-          Rscript -e 'pak::local_install_deps(".", dependencies = NA, upgrade = FALSE)'
-          Rscript -e 'pak::pkg_install("any::rcmdcheck", upgrade = FALSE)'
+          # pak in an R-hub container, from P3M's source repository first and
+          # cloud.r-project.org on the last try, retried on a download failure only
+          # (#106). On 30 December 2026 clang23 failed "Install dependencies" in five
+          # packages within 3 s of asking cloud.r-project.org for a version released
+          # that day (fs 2.1.0, collapse 2.1.9); the runner legs, on P3M, never did.
+          # A compile error is not retried: it would fail the same way.
+          ra_pak() {
+            local attempt cran status log
+            log=$(mktemp)
+            for attempt in 1 2 3; do
+              cran=https://packagemanager.posit.co/cran/latest
+              [ "$attempt" -lt 3 ] || cran=""
+              status=0
+              RA_CRAN="$cran" RA_EXPR="$1" Rscript -e '
+                cran <- Sys.getenv("RA_CRAN")
+                if (nzchar(cran)) { r <- getOption("repos"); r[["CRAN"]] <- cran; options(repos = r) }
+                message("repos: ", paste(names(getOption("repos")), getOption("repos"), sep = " = ", collapse = ", "))
+                eval(parse(text = Sys.getenv("RA_EXPR")))' > "$log" 2>&1 || status=$?
+              cat "$log"
+              [ "$status" -ne 0 ] || return 0
+              if ! grep -qiE 'Failed to download|Could not resolve|Timeout was reached|Connection (reset|refused|timed out)|HTTP error|curl error|SSL connect' "$log"; then
+                return "$status"
+              fi
+              [ "$attempt" -lt 3 ] || break
+              echo "::warning::a download failed (attempt ${attempt} of 3); retrying in $((attempt * 15)) s$([ "$attempt" -eq 2 ] && echo ', from cloud.r-project.org')"
+              sleep $((attempt * 15))
+            done
+            return "$status"
+          }
+          ra_pak 'pak::local_install_deps(Sys.getenv("ROOT"), dependencies = NA, upgrade = FALSE)'
+          ra_pak 'pak::pkg_install("any::rcmdcheck", upgrade = FALSE)'
 
       # The log to read when this job fails and the others pass. The question
       # is always "which suggested package was actually missing", and the
@@ -1474,7 +1827,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' && (inputs.nold && needs.changes.outputs.profile != 'quick') }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
     name: nold
 
@@ -1524,6 +1877,7 @@ jobs:
             stop("This image has long double enabled; it is not the nold flavor.")
 
       - name: Run the caller's pre-install command
+        id: pre-install
         if: inputs.pre-install != ''
         shell: bash
         env:
@@ -1535,8 +1889,37 @@ jobs:
       - name: Install dependencies
         run: |
           set -eu
-          Rscript -e 'pak::local_install_deps(".", dependencies = TRUE, upgrade = FALSE)'
-          Rscript -e 'pak::pkg_install("any::rcmdcheck", upgrade = FALSE)'
+          # pak in an R-hub container, from P3M's source repository first and
+          # cloud.r-project.org on the last try, retried on a download failure only
+          # (#106). On 30 December 2026 clang23 failed "Install dependencies" in five
+          # packages within 3 s of asking cloud.r-project.org for a version released
+          # that day (fs 2.1.0, collapse 2.1.9); the runner legs, on P3M, never did.
+          # A compile error is not retried: it would fail the same way.
+          ra_pak() {
+            local attempt cran status log
+            log=$(mktemp)
+            for attempt in 1 2 3; do
+              cran=https://packagemanager.posit.co/cran/latest
+              [ "$attempt" -lt 3 ] || cran=""
+              status=0
+              RA_CRAN="$cran" RA_EXPR="$1" Rscript -e '
+                cran <- Sys.getenv("RA_CRAN")
+                if (nzchar(cran)) { r <- getOption("repos"); r[["CRAN"]] <- cran; options(repos = r) }
+                message("repos: ", paste(names(getOption("repos")), getOption("repos"), sep = " = ", collapse = ", "))
+                eval(parse(text = Sys.getenv("RA_EXPR")))' > "$log" 2>&1 || status=$?
+              cat "$log"
+              [ "$status" -ne 0 ] || return 0
+              if ! grep -qiE 'Failed to download|Could not resolve|Timeout was reached|Connection (reset|refused|timed out)|HTTP error|curl error|SSL connect' "$log"; then
+                return "$status"
+              fi
+              [ "$attempt" -lt 3 ] || break
+              echo "::warning::a download failed (attempt ${attempt} of 3); retrying in $((attempt * 15)) s$([ "$attempt" -eq 2 ] && echo ', from cloud.r-project.org')"
+              sleep $((attempt * 15))
+            done
+            return "$status"
+          }
+          ra_pak 'pak::local_install_deps(".", dependencies = TRUE, upgrade = FALSE)'
+          ra_pak 'pak::pkg_install("any::rcmdcheck", upgrade = FALSE)'
 
       - name: Apply caller environment
         if: inputs.env != ''
@@ -1629,6 +2012,81 @@ jobs:
           fi
 
           echo "No warnings outside the allow-list."
+
+      # A skipped test is green in the check, so this reads the counts and the
+      # reasons testthat printed. tests/check-skips.sh runs this script on
+      # output testthat really wrote.
+      - name: Fail on any unexpected skipped test
+        if: inputs.fail-on-skips
+        shell: bash
+        env:
+          ALLOWED: ${{ inputs.allowed-skips }}
+        run: |
+          set -eu
+
+          # tests/, or tests_x64/ and tests_i386/ where R checks two
+          # architectures. Each file is the output of one tests/*.R.
+          found=0 skipped=0 list=$(mktemp)
+          for out in check/*.Rcheck/tests*/*.Rout; do
+            grep -q '^\[ FAIL [0-9]* | WARN [0-9]* | SKIP [0-9]* | PASS [0-9]* \]' "$out" 2>/dev/null || continue
+            found=1
+            # One line per reason: "<count><TAB><reason>". testthat wraps an
+            # entry at the console width, with two spaces before the rest, and
+            # its bullet is "*" in a C locale.
+            awk '
+              function flush(  n) {
+                if (entry == "") return
+                if (match(entry, / \([0-9]+\):( |$)/)) {
+                  n = substr(entry, RSTART + 2) + 0
+                  print n "\t" substr(entry, 1, RSTART - 1)
+                }
+                entry = ""
+              }
+              { sub(/\r$/, "") }
+              /^(══|==) / { flush(); on = ($0 ~ /^(══|==) Skipped tests/); next }
+              /^\[ FAIL / { flush(); on = 0; next }
+              on && /^(•|\*) / { flush(); entry = $0; sub(/^(•|\*) /, "", entry); next }
+              on && /^  / { sub(/^ +/, ""); entry = entry " " $0 }
+              END { flush() }
+            ' "$out" >> "$list"
+            # The count is printed before and after the list: once per suite.
+            n=$(tr -d '\r' < "$out" | awk '
+              /^\[ FAIL [0-9]+ .*\]$/ { last = $9 }
+              /^> / { sum += last; last = 0 }
+              END { print sum + last }')
+            skipped=$((skipped + n))
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::fail-on-skips: no testthat count in check/*.Rcheck/tests/*.Rout, so nothing says whether tests were skipped"
+            exit 1
+          fi
+          listed=$(awk -F '\t' '{ n += $1 } END { print n + 0 }' "$list")
+          if [ "$listed" != "$skipped" ]; then
+            echo "::error::fail-on-skips: testthat counted $skipped skipped tests and gave reasons for $listed"
+            exit 1
+          fi
+          if [ "$skipped" = 0 ]; then
+            echo "No test was skipped."
+            exit 0
+          fi
+          echo "--- skipped tests, by reason ---"
+          cat "$list"
+
+          pattern=$(printf '%s\n' "$ALLOWED" \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            | grep -v '^#' | grep -v '^$' \
+            | paste -sd '|' - || true)
+          if [ -n "$pattern" ]; then
+            unexpected=$(grep -Ev "^[0-9]+"$'\t'"(${pattern})$" "$list" || true)
+          else
+            unexpected=$(cat "$list")
+          fi
+          if [ -n "$unexpected" ]; then
+            echo "::error::Tests were skipped for reasons not in allowed-skips"
+            printf '%s\n' "$unexpected" >&2
+            exit 1
+          fi
+          echo "Every skip is in the allow-list."
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.
