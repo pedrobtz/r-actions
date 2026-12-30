@@ -2313,7 +2313,7 @@ and `cran-accepted.yml` are, rather than at `@v1`, which moves:
     if: ${{ !cancelled() && (needs.c.outputs.mutants != '' || needs.r.outputs.mutants != '') }}
     permissions:
       pull-requests: write
-    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@<sha> # v1.x.y
+    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@4362d005d12fd6b07289ad5bb1455a884508442b # v1.61.0
     with:
       results: ${{ toJSON(needs.*.outputs.mutants) }}
 ```

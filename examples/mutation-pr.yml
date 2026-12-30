@@ -45,12 +45,12 @@ jobs:
   # it reads the two jobs' results and writes one review. A pull request from
   # a fork gets a read-only token whatever is asked for here, so there the
   # survivors go to the job summary only. It writes, so pin it by commit SHA,
-  # as cran-release.yml is: replace <sha> with the release's commit.
+  # as cran-release.yml is, to the release it was written for or a later one.
   review:
     needs: [c, r]
     if: ${{ !cancelled() && (needs.c.outputs.mutants != '' || needs.r.outputs.mutants != '') }}
     permissions:
       pull-requests: write
-    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@<sha> # v1.x.y
+    uses: pedrobtz/r-actions/.github/workflows/mutation-review.yml@4362d005d12fd6b07289ad5bb1455a884508442b # v1.61.0
     with:
       results: ${{ toJSON(needs.*.outputs.mutants) }}
