@@ -537,19 +537,25 @@ jobs:
           dependencies: '"all"'
           extra-packages: |
             any::covr
-            github::PRL-PRG/mutator@${{ inputs.mutator-ref }}
             ${{ inputs.extra-packages }}
 
-      # On its own and without its dependencies: imputesrcref suggests
-      # mutator through `Remotes: PRL-PRG/mutator`, mutator's moving HEAD,
-      # which pak refuses beside the pinned commit above. They agreed only
-      # while the pin was HEAD (until 28 December 2026).
-      - name: Install imputesrcref
+      # mutator and imputesrcref on their own, after the package's
+      # dependencies. Beside `dependencies: "all"` they cannot be solved:
+      # mutator enhances imputesrcref, which is on no repository, and
+      # imputesrcref suggests mutator through `Remotes: PRL-PRG/mutator`,
+      # mutator's moving HEAD, which pak refuses beside the pinned commit.
+      # The two agreed only while the pin was HEAD (until 28 December 2026).
+      # So mutator takes its hard dependencies only, and imputesrcref none.
+      - name: Install mutator and imputesrcref
         id: setup-imputesrcref
         if: steps.setup-deps.outcome == 'success'
         continue-on-error: true
         shell: Rscript {0}
+        env:
+          MUTATOR_REF: ${{ inputs.mutator-ref }}
         run: |
+          pak::pkg_install(paste0("github::PRL-PRG/mutator@", Sys.getenv("MUTATOR_REF")),
+            dependencies = NA, upgrade = FALSE)
           pak::pkg_install("github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0",
             dependencies = FALSE, upgrade = FALSE)
 
@@ -1084,7 +1090,7 @@ jobs:
                [ $(( $(date +%s) - $(cat "$STARTED") )) -ge $(( BUDGET * 60 - 5 )) ]; then
               why="the mutation step ran past its ${BUDGET}-minute budget (pr-mutation-minutes) and was stopped"
             fi
-            [ "$SETUP_ISR" = success ] || why="imputesrcref could not be installed (${SETUP_ISR:-skipped})"
+            [ "$SETUP_ISR" = success ] || why="mutator or imputesrcref could not be installed (${SETUP_ISR:-skipped})"
             [ "$SETUP_DEPS" = success ] || why="the R packages could not be installed (${SETUP_DEPS:-skipped})"
             [ "$SETUP_R" = success ] || why="R could not be installed (${SETUP_R:-skipped})"
             json=$(jq -cn --arg e "$why" '{tool: "mutator", mutants: [], error: $e}')
