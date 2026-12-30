@@ -429,7 +429,13 @@ jobs:
           extra-packages: |
             any::covr
             github::PRL-PRG/mutator@cace5df3ab6e6499b62b59bd190d2e469e26a665
-            github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0
+      # Without its dependencies, as r-mutation.yml installs it: its Remotes
+      # name mutator's HEAD, which conflicts with the pin.
+      - name: Install imputesrcref
+        shell: Rscript {0}
+        run: |
+          pak::pkg_install("github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0",
+            dependencies = FALSE, upgrade = FALSE)
       - name: Run r-mutation's driver on the fixture package
         run: |
           python3 -m venv /tmp/r-mutation

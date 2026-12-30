@@ -538,8 +538,20 @@ jobs:
           extra-packages: |
             any::covr
             github::PRL-PRG/mutator@${{ inputs.mutator-ref }}
-            github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0
             ${{ inputs.extra-packages }}
+
+      # On its own and without its dependencies: imputesrcref suggests
+      # mutator through `Remotes: PRL-PRG/mutator`, mutator's moving HEAD,
+      # which pak refuses beside the pinned commit above. They agreed only
+      # while the pin was HEAD (until 28 December 2026).
+      - name: Install imputesrcref
+        id: setup-imputesrcref
+        if: steps.setup-deps.outcome == 'success'
+        continue-on-error: true
+        shell: Rscript {0}
+        run: |
+          pak::pkg_install("github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0",
+            dependencies = FALSE, upgrade = FALSE)
 
       # Before mutator compiles the package, so a MAKEFLAGS=-j4 reaches it.
       - name: Apply caller environment
@@ -560,7 +572,7 @@ jobs:
       # then says the budget was spent.
       - name: Mutate the changed lines
         id: mutate
-        if: steps.base.outputs.skip == 'false' && steps.setup-deps.outcome == 'success'
+        if: steps.base.outputs.skip == 'false' && steps.setup-imputesrcref.outcome == 'success'
         continue-on-error: true
         timeout-minutes: ${{ inputs.pr-mutation-minutes > 0 && inputs.pr-mutation-minutes || inputs.timeout-minutes }}
         shell: Rscript {0}
@@ -1058,6 +1070,7 @@ jobs:
           OUT: ${{ runner.temp }}/r-mutants.json
           SETUP_R: ${{ steps.setup-r.outcome }}
           SETUP_DEPS: ${{ steps.setup-deps.outcome }}
+          SETUP_ISR: ${{ steps.setup-imputesrcref.outcome }}
           MUTATE: ${{ steps.mutate.outcome }}
           BUDGET: ${{ inputs.pr-mutation-minutes }}
           STARTED: ${{ runner.temp }}/r-mutation.start
@@ -1071,6 +1084,7 @@ jobs:
                [ $(( $(date +%s) - $(cat "$STARTED") )) -ge $(( BUDGET * 60 - 5 )) ]; then
               why="the mutation step ran past its ${BUDGET}-minute budget (pr-mutation-minutes) and was stopped"
             fi
+            [ "$SETUP_ISR" = success ] || why="imputesrcref could not be installed (${SETUP_ISR:-skipped})"
             [ "$SETUP_DEPS" = success ] || why="the R packages could not be installed (${SETUP_DEPS:-skipped})"
             [ "$SETUP_R" = success ] || why="R could not be installed (${SETUP_R:-skipped})"
             json=$(jq -cn --arg e "$why" '{tool: "mutator", mutants: [], error: $e}')
