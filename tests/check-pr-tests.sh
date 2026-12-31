@@ -74,4 +74,8 @@ check "the files after a failure still run" '[ "$(wc -l < "$work/pkg/check/pr-te
 unset PRTESTS_FAIL
 rc=$(run 5 0)
 check "a clean run passes" '[ "$rc" = 0 ]'
+# A forked child that exits under valgrind rewinds the script for its parent
+# (zusmt#95), so R must have read all of it before the first test runs: one
+# definition, and one call on the last line.
+check "nothing of the script is left to read while tests run" 'Rscript -e "e <- parse(commandArgs(TRUE)[1], keep.source = TRUE); r <- getSrcref(e); stopifnot(length(e) == 2, identical(deparse(e[[2]]), \"run()\"), r[[2]][3] == length(readLines(commandArgs(TRUE)[1])))" "$work/pkg/check/pr-tests/run.R" > "$work/log" 2>&1'
 exit $failed

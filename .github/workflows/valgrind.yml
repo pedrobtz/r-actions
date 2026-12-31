@@ -577,6 +577,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
+      # cli starts a thread when it loads, and testthat loads cli. The thread
+      # is alive when R exits, so valgrind calls its 368 bytes of thread-local
+      # storage possibly lost, and that failed packages which use no thread at
+      # all (zurand#65, zuslothdb#52). With this cli starts none; only
+      # progress bars change. A caller's `env` can still set it otherwise.
+      CLI_NO_THREAD: "true"
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       R_KEEP_PKG_SOURCE: yes
 
@@ -858,28 +864,35 @@ jobs:
           : > check/pr-tests/manifest.tsv
 
           cat > check/pr-tests/run.R <<'RUNNER'
-          a <- commandArgs(TRUE)
-          pkg <- a[[1]]; deadline <- as.numeric(a[[3]])
-          .libPaths(c(normalizePath(a[[2]]), .libPaths()))
-          failed <- character()
-          for (f in readLines("check/pr-tests/order.txt")) {
-            if (as.numeric(Sys.time()) >= deadline) break
-            t0 <- Sys.time()
-            res <- tryCatch(
-              testthat::test_file(file.path("tests/testthat", f), package = pkg,
-                                  load_package = "installed", reporter = "summary"),
-              error = function(e) { message("Error in ", f, ": ", conditionMessage(e)); NULL })
-            df <- if (is.null(res)) NULL else as.data.frame(res)
-            bad <- is.null(df) || any(df$failed > 0) || any(df$error)
-            cat(sprintf("%s\t%s\t%.0f\n", f, if (bad) "FAIL" else "ok",
-                        as.numeric(difftime(Sys.time(), t0, units = "secs"))),
-                file = "check/pr-tests/manifest.tsv", append = TRUE)
-            if (bad) failed <- c(failed, f)
+          # All in one function, called on the last line, so that R has read the
+          # whole script when a test forks. Under valgrind a forked child that exits
+          # syncs the script's file, which rewinds it for the parent too, and R read
+          # on from the middle of a line after every test had passed (zusmt#95).
+          run <- function() {
+            a <- commandArgs(TRUE)
+            pkg <- a[[1]]; deadline <- as.numeric(a[[3]])
+            .libPaths(c(normalizePath(a[[2]]), .libPaths()))
+            failed <- character()
+            for (f in readLines("check/pr-tests/order.txt")) {
+              if (as.numeric(Sys.time()) >= deadline) break
+              t0 <- Sys.time()
+              res <- tryCatch(
+                testthat::test_file(file.path("tests/testthat", f), package = pkg,
+                                    load_package = "installed", reporter = "summary"),
+                error = function(e) { message("Error in ", f, ": ", conditionMessage(e)); NULL })
+              df <- if (is.null(res)) NULL else as.data.frame(res)
+              bad <- is.null(df) || any(df$failed > 0) || any(df$error)
+              cat(sprintf("%s\t%s\t%.0f\n", f, if (bad) "FAIL" else "ok",
+                          as.numeric(difftime(Sys.time(), t0, units = "secs"))),
+                  file = "check/pr-tests/manifest.tsv", append = TRUE)
+              if (bad) failed <- c(failed, f)
+            }
+            if (length(failed)) {
+              message("Failed: ", paste(failed, collapse = ", "))
+              quit(status = 1)
+            }
           }
-          if (length(failed)) {
-            message("Failed: ", paste(failed, collapse = ", "))
-            quit(status = 1)
-          }
+          run()
           RUNNER
 
           deadline=$(( $(date +%s) + BUDGET * 60 ))
