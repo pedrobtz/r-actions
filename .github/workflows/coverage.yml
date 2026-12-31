@@ -75,6 +75,22 @@ on:
         type: number
         required: false
         default: 0
+      native-fail-under:
+        description: >
+          Fail the native job when the line coverage of the files in its
+          table, taken together, is below this percentage. 0, the default,
+          never fails. native-exclude applies first.
+        type: number
+        required: false
+        default: 0
+      native-branch-fail-under:
+        description: >
+          The same floor for the branches taken at least once, the column of
+          the table that says whether the error paths are tested. 0, the
+          default, never fails.
+        type: number
+        required: false
+        default: 0
       native-exclude:
         description: >
           Paths to leave out of the native coverage report, one per line,
@@ -475,6 +491,7 @@ jobs:
       # because with a badge branch resolved the checkout is not the
       # triggering branch; without one, the target is the triggering branch.
       - name: Commit coverage badge
+        id: badge-push
         env:
           PCT: ${{ needs.coverage.outputs.pct }}
           BADGE: ${{ steps.target.outputs.path }}
@@ -488,6 +505,7 @@ jobs:
           badge="$BADGE"
           branch="${BADGE_BRANCH:-$GITHUB_REF_NAME}"
           rendered="$(mktemp)"
+          push_log="$(mktemp)"
           cp "$badge" "$rendered"
 
           for attempt in 1 2 3 4 5; do
@@ -502,8 +520,17 @@ jobs:
 
             git commit -m "Update coverage badge (${PCT}%)"
 
-            if git push origin "HEAD:${branch}"; then
+            if git push origin "HEAD:${branch}" 2> "$push_log"; then
+              cat "$push_log"
               exit 0
+            fi
+            cat "$push_log"
+
+            # A rule refuses every attempt, and "moved while this run was
+            # working" sends the reader the wrong way (zuregex, #69).
+            if grep -qE 'GH013|GH006|rule violations|protected branch' "$push_log"; then
+              echo "::error::${branch} has a rule that refuses the badge commit, so retrying cannot help. Set badge-branch to a branch that takes bot pushes (a gh-pages branch is used by itself)."
+              exit 1
             fi
 
             echo "Push rejected on attempt ${attempt}: ${branch} moved" \
@@ -525,7 +552,7 @@ jobs:
   # paths have never once executed" look identical in a line-coverage number
   # and are the whole difference in a branch one.
   #
-  # Reported, never gated, and deliberately not a badge. A low figure on a
+  # Not gated unless the caller sets a floor, and deliberately not a badge. A low figure on a
   # vendored file may be entirely correct -- a bundled library carries
   # modules the package never calls and cannot drop from the tarball. This
   # number wants reading, not defending.
@@ -888,6 +915,41 @@ jobs:
             echo "One-sided conditions and the lines never executed are in the"
             echo "log and in \`native-gaps.txt\` in the \`native-coverage\` artifact."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # After the report, so a figure below the floor still has its table and
+      # its lists. The totals are over the files the table kept (/tmp/shown),
+      # weighted by their lines and branches.
+      - name: Check the coverage floors
+        id: native-floor
+        if: >-
+          steps.probe.outputs.skip == 'false'
+          && (inputs.native-fail-under > 0 || inputs.native-branch-fail-under > 0)
+        env:
+          LINE_FLOOR: ${{ inputs.native-fail-under }}
+          BRANCH_FLOOR: ${{ inputs.native-branch-fail-under }}
+          SHOWN: /tmp/shown
+        run: |
+          set -eu
+          # No data, or no file left in the table, is not a coverage of 100%.
+          if [ ! -s native-coverage.tsv ] || [ ! -s "$SHOWN" ]; then
+            echo "::error::a native coverage floor is set, but no file has coverage data to compare with it."
+            exit 1
+          fi
+          awk -F'\t' -v lf="$LINE_FLOOR" -v bf="$BRANCH_FLOOR" -v sum="$GITHUB_STEP_SUMMARY" '
+            NR == FNR { keep[$0] = 1; next }
+            !($1 in keep) { next }
+            { l += $2 * $3 / 100; ln += $3 }
+            $4 != "-" { b += $4 * $5 / 100; bn += $5 }
+            function check(what, hit, n, floor,   pct) {
+              if (floor <= 0) return
+              if (n == 0) { printf "No %s to measure.\n", what; return }
+              pct = 100 * hit / n
+              printf "\nNative %s coverage: %.2f%% of %d, floor %g%%.\n", what, pct, n, floor >> sum
+              printf "Native %s coverage: %.2f%% of %d, floor %g%%.\n", what, pct, n, floor
+              if (pct < floor) { printf "::error::native %s coverage %.2f%% is below the floor of %g%%\n", what, pct, floor; bad = 1 }
+            }
+            END { check("line", l, ln, lf); check("branch", b, bn, bf); exit bad }
+          ' "$SHOWN" native-coverage.tsv
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # A diagnostic only: a full artifact quota must not fail the check.

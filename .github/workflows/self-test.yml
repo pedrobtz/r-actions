@@ -298,6 +298,19 @@ jobs:
           /tmp/pr-ci/bin/pip install --quiet pyyaml
           PATH="/tmp/pr-ci/bin:$PATH" bash tests/check-pr-ci.sh
 
+  native-floor:
+    name: coverage floors fail below, and a refused badge push says why
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run coverage.yml's floor and push steps through their cases
+        run: |
+          python3 -m venv /tmp/native-floor
+          /tmp/native-floor/bin/pip install --quiet pyyaml
+          PATH="/tmp/native-floor/bin:$PATH" bash tests/check-native-floor.sh
+
   cran-accepted:
     name: an accepted release is closed out once, and only once accepted
     # Wrong, it merges a development bump before CRAN accepts the version,
