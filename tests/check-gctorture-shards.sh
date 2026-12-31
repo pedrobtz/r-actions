@@ -93,4 +93,31 @@ check "a job says how many tests it has" 'grep -qx "Job 2 of 4: 2 of 9 tests" "$
 check "a file with none of its tests is gone" '[ ! -e "$d/tests/testthat/test-made.R" ]'
 check "a helper file stays" '[ -e "$d/tests/testthat/helper-x.R" ]'
 
+# --- min-tests ----------------------------------------------------------------
+# The real run step, at a step wide enough to be quick. `mktemp --suffix` and
+# `timeout` are GNU's, so a stub stands in for the first and no budget is set.
+python3 - "$root/.github/workflows/gctorture.yml" "$work" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["gctorture"]["steps"]
+open(f"{sys.argv[2]}/run.sh", "w").write(next(s for s in steps if s.get("id") == "run")["run"])
+PY
+mkdir -p "$work/bin" "$work/min/tests/testthat"
+printf '#!/bin/sh\necho "%s/script.R"\n' "$work" > "$work/bin/mktemp"; chmod +x "$work/bin/mktemp"
+printf 'Package: minpkg\nVersion: 0.0.1\nTitle: T\nDescription: D.\nLicense: MIT\n' > "$work/min/DESCRIPTION"
+: > "$work/min/NAMESPACE"
+cat > "$work/min/tests/testthat/test-a.R" <<'R'
+test_that("one", expect_true(TRUE))
+test_that("two", expect_true(TRUE))
+test_that("three", skip("not here"))
+R
+torture() {   # torture MIN SHARDS: leaves $status and the log
+  status=0
+  ( cd "$work/min" && env PATH="$work/bin:$PATH" EVENT=schedule STEP=1000000 BUDGET=0 PR_BUDGET=0 \
+      MIN_TESTS="$1" SHARDS="$2" bash -e "$work/run.sh" ) > "$work/log" 2>&1 || status=$?
+}
+torture 0 1; check "no floor: the run passes and says how many ran" '[ "$status" -eq 0 ] && grep -q "^2 tests ran and 1 were skipped" "$work/log"'
+torture 2 1; check "as many as the floor passes" '[ "$status" -eq 0 ]'
+torture 3 1; check "a skipped test does not count towards the floor" '[ "$status" -ne 0 ] && grep -q "::error::2 tests ran under gctorture, fewer than the 3" "$work/log"'
+torture 5 2; check "a job of two must run half of it" '[ "$status" -eq 0 ]'
+
 exit "$failed"

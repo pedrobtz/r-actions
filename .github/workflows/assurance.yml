@@ -96,6 +96,12 @@ jobs:
           def err(msg):
               errors.append(msg)
 
+          def calls(text, workflow):
+              """The text of each job in `text` that calls `workflow`."""
+              text = re.sub(r"(^|\s)#.*", "", text)
+              jobs = re.split(r"(?m)^  (?=\S)", text)
+              return [j for j in jobs if f"pedrobtz/r-actions/.github/workflows/{workflow}@" in j]
+
           if not path.is_file():
               print(f"::error::{path} does not exist. Copy "
                     "pedrobtz/packages templates/assurance.md and fill it in.")
@@ -133,9 +139,15 @@ jobs:
                   err(f"{where}: `{text}` needs a reason, `n/a: <reason>`")
 
           # Kinds.
+          # `none` is a package that is honestly none of them, such as one
+          # of plain R (dazdiff). It has to be said: an empty section is a
+          # file nobody filled in.
           kinds = re.findall(r"`([^`]+)`", "\n".join(sections.get("Kinds", [])))
           if not kinds:
-              err("## Kinds: none declared")
+              err("## Kinds: none declared; write `none` if no kind fits")
+          if "none" in kinds and len(kinds) > 1:
+              err("## Kinds: `none` stands alone, or not at all")
+          kinds = [k for k in kinds if k != "none"]
           for k in kinds:
               if k not in REQUIRED:
                   err(f"## Kinds: `{k}` is not a kind the standard knows "
@@ -163,6 +175,17 @@ jobs:
                       if want not in wf.read_text():
                           err(f"{label}: `done`, but {wf} does not call "
                               f"{WORKFLOW[c]}; call it, or mark the row `(own)`")
+                      elif c == "sanitizers":
+                          # The standard asks for ASan and UBSan. ASan is off
+                          # by default and never runs under `quick`; decimal's
+                          # row said `done` though it had never run.
+                          jobs = calls(wf.read_text(), WORKFLOW[c])
+                          if not any(re.search(r"\basan: *['\"]?(true|\$\{\{)", j) for j in jobs):
+                              err(f"{label}: `done`, but {wf} runs UBSan alone; "
+                                  "pass `asan: true`")
+                          elif all(re.search(r"\bprofile: *['\"]?quick\b", j) for j in jobs):
+                              err(f"{label}: `done`, but {wf} passes `profile: "
+                                  "quick`, which never runs ASan; pass `auto`")
               else:
                   cell_ok(f"{label} status", status)
                   if status and not (GAP.match(status) or NA.match(status)):

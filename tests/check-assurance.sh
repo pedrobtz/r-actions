@@ -33,7 +33,7 @@ pkg() {   # pkg NAME: an empty package with the native-checks caller; stdin is t
   cat > "$work/$1/.agents/assurance.md"
   cat > "$work/$1/.github/workflows/native-checks.yaml" <<'Y'
 jobs:
-  sanitizers: {uses: pedrobtz/r-actions/.github/workflows/sanitizers.yml@v1}
+  sanitizers: {uses: pedrobtz/r-actions/.github/workflows/sanitizers.yml@v1, with: {asan: true}}
   valgrind: {uses: pedrobtz/r-actions/.github/workflows/valgrind.yml@v1}
   rchk: {uses: pedrobtz/r-actions/.github/workflows/rchk.yml@v1}
   gctorture: {uses: pedrobtz/r-actions/.github/workflows/gctorture.yml@v1}
@@ -168,5 +168,30 @@ case_ nooracle 1 '`no crash under ASan` is not an oracle'
 case_ nooracle 1 'row 2 (download), Oracle: empty'
 case_ nooracle 1 'row 3 (redirect), Carried by: empty'
 case_ nooracle 1 '`coverage of redirect.c` is not an oracle'
+
+# `none` is said, alone, and still leaves the Limits rows to check.
+printf '## Kinds\n\n`none`\n\n## Limits\n\n| Limit | Value |\n|---|---|\n| rows | 10 |\n' | pkg nokind
+case_ nokind 0 'kinds (none)'
+printf '## Kinds\n\n`none`\n\n## Limits\n\n| Limit | Value |\n|---|---|\n| rows | |\n' | pkg nokind-limit
+case_ nokind-limit 1 '## Limits row 1 (rows), Value: empty'
+printf '## Kinds\n\n`none` `emits`\n' | pkg nokind-and
+case_ nokind-and 1 '`none` stands alone'
+printf '## Kinds\n\n' | pkg kinds-empty
+case_ kinds-empty 1 'write `none` if no kind fits'
+
+# `sanitizers` is ASan and UBSan, and ASan is off unless the caller asks
+# (decimal#78). Another job's `asan: true`, or a comment, is not an answer.
+sanitizers() {   # sanitizers NAME: the good package, its sanitizers caller from stdin
+  cp -R "$work/good" "$work/$1"
+  { echo "jobs:"; cat; grep -v 'jobs:\|sanitizers:' "$work/good/.github/workflows/native-checks.yaml"; } \
+    > "$work/$1/.github/workflows/native-checks.yaml"
+}
+uses='    uses: pedrobtz/r-actions/.github/workflows/sanitizers.yml@v1'
+printf '  sanitizers:\n%s\n    # asan: true\n  other:\n    with:\n      asan: true\n' "$uses" | sanitizers noasan
+case_ noasan 1 'runs UBSan alone'
+printf '  sanitizers:\n%s\n    with:\n      asan: true\n      profile: quick\n' "$uses" | sanitizers quick
+case_ quick 1 'never runs ASan'
+printf '  sanitizers:\n%s\n    with:\n      profile: auto\n      asan: true  # both\n' "$uses" | sanitizers auto
+case_ auto 0 ''
 
 exit $failed

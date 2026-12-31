@@ -167,6 +167,17 @@ on:
         type: number
         required: false
         default: 30000
+      min-mutants:
+        description: >
+          The fewest mutants a run must report. Below it the job fails: a
+          build that stopped using `$MULL_CC`, or a filter that drops every
+          source, otherwise looks like a clean run. The default, 1, asks only
+          that something was mutated; set it nearer the package's own number
+          to notice a source list that shrank, or to 0 to allow none. Not
+          held on a pull request, which mutates only what it changed.
+        type: number
+        required: false
+        default: 1
       artifact-name:
         description: >
           The name of the uploaded artifact (mull.log, survivors.txt,
@@ -898,12 +909,14 @@ jobs:
           : > "$RUNNER_TEMP/mull.budget"
           for t in $TESTS; do
             [ -x "$t" ] || { echo "::error::$t is not an executable the build produced"; exit 1; }
-            if [ "${MUTATION_BUILD_ONLY:-}" = true ]; then
-              echo "::group::$t, unmutated"
-              "./$t" || { echo "::error::$t fails unmutated, so no mutant could be judged"; exit 1; }
-              echo "::endgroup::"
-              continue
-            fi
+            # First as it is. mull-runner's own warm-up run only logs a test
+            # that fails, and its exit status cannot say so: surviving
+            # mutants make it non-zero too. A red suite went green here with
+            # no mutants (zucrypt#183, zuactglm#44, vectorscan#61).
+            echo "::group::$t, unmutated"
+            "./$t" || { echo "::error::$t fails unmutated, so no mutant could be judged"; exit 1; }
+            echo "::endgroup::"
+            [ "${MUTATION_BUILD_ONLY:-}" != true ] || continue
             limit=()
             if [ "$deadline" -gt 0 ]; then
               left=$(( deadline - $(date +%s) ))
@@ -915,8 +928,10 @@ jobs:
               limit=(timeout "$left")
             fi
             echo "::group::mull-runner $t"
-            status=0
-            "${limit[@]}" "$MULL_RUNNER" --ide-reporter-show-killed "$t" > >(tee -a "$RUNNER_TEMP/mull.log") 2>&1 || status=$?
+            # A pipe, not `> >(tee)`, which nothing waits for: the report is
+            # read next, and a run without mutants now fails.
+            ${limit[@]+"${limit[@]}"} "$MULL_RUNNER" --ide-reporter-show-killed "$t" 2>&1 | tee -a "$RUNNER_TEMP/mull.log"
+            status=${PIPESTATUS[0]}
             echo "::endgroup::"
             if [ "$status" -eq 124 ]; then
               echo "::warning::mull-runner $t ran past the ${BUDGET}-minute pull-request budget (pr-mutation-minutes) and was stopped; the schedule mutates everything"
@@ -927,8 +942,10 @@ jobs:
           echo $(( $(date +%s) - start )) > "$RUNNER_TEMP/mull.seconds"
 
       - name: Report the survivors
+        id: survivors
         if: env.PR_MODE != 'true'
         env:
+          MIN_MUTANTS: ${{ startsWith(github.event_name, 'pull_request') && '0' || inputs.min-mutants }}
           ARTIFACT: ${{ inputs.artifact-name }}
         run: |
           set -eu
@@ -972,6 +989,10 @@ jobs:
             sed 's/: warning: Survived:/:/' survivors.txt | head -200
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ $((s + k)) -lt "$MIN_MUTANTS" ]; then
+            echo "::error::$((s + k)) mutants were reported, fewer than min-mutants (${MIN_MUTANTS}): check that the build used \$MULL_CC and that the filters keep the sources"
+            exit 1
+          fi
 
       # One mutant per changed line, arid ones skipped, as the `mutants`
       # output. Whatever failed above is said there and the job stays
