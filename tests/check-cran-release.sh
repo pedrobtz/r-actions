@@ -19,6 +19,13 @@ record = next(s for s in steps if s.get("id") == "record")
 open(f"{sys.argv[2]}/record.sh", "w").write(record["run"])
 tag = next(s for s in steps if s.get("id") == "tag")
 open(f"{sys.argv[2]}/tag.sh", "w").write(tag["run"])
+bump = next(s for s in steps if s.get("id") == "bump")
+open(f"{sys.argv[2]}/bump.sh", "w").write(bump["run"])
+cond = wf["jobs"]["release"]["if"]
+assert cond == ("github.event_name != 'push' || github.ref == "
+                "format('refs/heads/{0}', github.event.repository.default_branch)"), \
+    f"a push to a branch other than the default can release: {cond}"
+print("ok   only the default branch releases on a push")
 report = next(s for s in steps if s.get("name") == "Report a tag left to the maintainer")
 open(f"{sys.argv[2]}/report.sh", "w").write(report["run"])
 PY
@@ -134,5 +141,34 @@ printf 'Version: 0.3.0\nSHA:\n' > "$r/CRAN-SUBMISSION"
 set +e; ( cd "$r" && env FILE=CRAN-SUBMISSION GITHUB_OUTPUT="$r/out" bash "$work/record.sh" > "$r/log" 2>&1 ); rc=$?; set -e
 [ "$rc" = 1 ] && grep -q 'needs both a Version: and a SHA: line' "$r/log" \
   && ok "record: an empty SHA still fails" || bad "record empty: rc=$rc $(cat "$r/log")"
+
+# 8. The bump rebuilds its branch by force, so a branch that holds a person's
+# commits is left alone (zumime#167 lost its own that way).
+mkdir -p "$work/bin"; printf '#!/bin/sh\nexit 0\n' > "$work/bin/gh"; chmod +x "$work/bin/gh"
+bot='41898282+github-actions[bot]@users.noreply.github.com'
+bump_case() {   # $1: case name, $2: author of the commit already on the branch, or ''
+  b="$work/$1"; git_q init -q --bare "$b/remote.git"; git_q clone -q "$b/remote.git" "$b/clone" 2>/dev/null
+  ( cd "$b/clone" && git_q checkout -q -B main && printf 'Package: pkg\nVersion: 0.3.0\n' > DESCRIPTION &&
+    git_q add . && git_q commit -qm one && git_q push -q origin main
+    if [ -n "$2" ]; then
+      git_q checkout -q -b post-release-0.3.0 && echo x > theirs && git_q add . &&
+        git -c user.name=x -c user.email="$2" commit -qm theirs && git_q push -q origin post-release-0.3.0 &&
+        git_q checkout -q main && git_q branch -qD post-release-0.3.0
+    fi )
+  before=$(git --git-dir="$b/remote.git" rev-parse -q --verify post-release-0.3.0 || true)
+  set +e
+  ( cd "$b/clone" && env PATH="$work/bin:$PATH" PKG=pkg VERSION=0.3.0 BASE=main REPO=o/pkg \
+      RUNNER_TEMP="$b" bash "$work/bump.sh" > "$b/log" 2>&1 ); rc=$?; set -e
+  after=$(git --git-dir="$b/remote.git" rev-parse -q --verify post-release-0.3.0 || true)
+  version=$(git --git-dir="$b/remote.git" show post-release-0.3.0:DESCRIPTION 2>/dev/null | sed -n 's/^Version: //p')
+}
+bump_case bump-new ''
+[ "$rc" = 0 ] && [ "$version" = 0.3.0.9000 ] && ok "bump: a new branch gets the development version" || bad "bump new: rc=$rc $(cat "$b/log")"
+bump_case bump-bot "$bot"
+[ "$rc" = 0 ] && [ "$version" = 0.3.0.9000 ] && [ "$before" != "$after" ] \
+  && ok "bump: its own branch is rebuilt" || bad "bump bot: rc=$rc $(cat "$b/log")"
+bump_case bump-person someone@example.org
+[ "$rc" = 0 ] && [ "$before" = "$after" ] && grep -q '::warning::post-release-0.3.0 has commits' "$b/log" \
+  && ok "bump: a person's branch is left alone, with a warning" || bad "bump person: rc=$rc $(cat "$b/log")"
 
 exit $failed

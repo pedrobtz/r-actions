@@ -3,6 +3,7 @@
 # whole release step. Keep CRAN-SUBMISSION in .Rbuildignore, not .gitignore.
 on:
   push:
+    branches: [main]  # the default branch; a push to another releases nothing
     paths: [CRAN-SUBMISSION]
   workflow_dispatch:
 

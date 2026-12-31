@@ -2420,6 +2420,12 @@ submitting, and the push is the whole release step:
    accepts. It is skipped when the default branch has already moved off the
    submitted version.
 
+**Only a push to the default branch releases.** A pull request that adds
+`CRAN-SUBMISSION` changes the watched file on its own branch first; that push
+does nothing, and the merge releases. A manual run works from any branch. The
+bump branch is rebuilt by force only while every commit on it is this
+workflow's own; with anyone else's, it is left alone and the run warns.
+
 **A resubmission of the same version moves the tag.** `submit_cran()` writes
 a new `SHA`, and committing it re-tags, refreshes the release and rebuilds the
 bump branch. No check against CRAN is needed: CRAN refuses a version it
@@ -2429,6 +2435,7 @@ it accepted.
 ```yaml
 on:
   push:
+    branches: [main]  # the default branch; a push to another releases nothing
     paths: [CRAN-SUBMISSION]
   workflow_dispatch:
 
