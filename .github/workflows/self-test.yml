@@ -284,6 +284,20 @@ jobs:
           /tmp/cran-checks/bin/pip install --quiet pyyaml
           PATH="/tmp/cran-checks/bin:$PATH" bash tests/check-cran-checks.sh
 
+  pr-ci:
+    name: lean pull requests skip coverage, and the setup script turns them on
+    # A wrong `if:` skips a job or runs it, and both are green.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Evaluate coverage.yml's conditions and run the setup script
+        run: |
+          python3 -m venv /tmp/pr-ci
+          /tmp/pr-ci/bin/pip install --quiet pyyaml
+          PATH="/tmp/pr-ci/bin:$PATH" bash tests/check-pr-ci.sh
+
   cran-accepted:
     name: an accepted release is closed out once, and only once accepted
     # Wrong, it merges a development bump before CRAN accepts the version,

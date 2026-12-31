@@ -596,6 +596,7 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           PRIVATE: ${{ github.event.repository.private }}
           PRIVATE_CI: ${{ vars.R_ACTIONS_PRIVATE_CI }}
+          PR_CI: ${{ vars.R_ACTIONS_PR_CI }}
           ACTION: ${{ github.event.action }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -620,18 +621,21 @@ jobs:
           # (R_ACTIONS_SKIP_R_ONLY, from its `skip-r-only` input); to every
           # other workflow the same change is `code`.
           docs_only=false scope=code profile=full
-          private=false is_pr=false labels=""
+          private=false lean=false is_pr=false labels=""
           settle=false followup='[]'
           # On the way out, so that it sees whatever the rules below decided:
           # a run they skip stays skipped, and one they leave as `code` comes
           # down to the one quick R CMD check of a metadata change.
           finish() {
-            if [ "$private" = true ]; then
+            if [ "$private" = true ] || [ "$lean" = true ]; then
               profile=quick
               if [ "$docs_only" = false ]; then
                 docs_only=true scope=metadata
-                echo "Private repository: r-cmd-check runs its quick runner legs, and every other gated job is skipped. A manual run or the \`full-ci\` label runs everything; so does the repository variable R_ACTIONS_PRIVATE_CI set to \`full\`." \
-                  | tee -a "$GITHUB_STEP_SUMMARY"
+                if [ "$lean" = true ]; then
+                  echo "Lean pull request (R_ACTIONS_PR_CI): r-cmd-check runs its quick runner legs, and every other gated job is skipped. Add the \`full-ci\` label when the pull request is ready to run everything once; if it is already on, remove it and add it again."
+                else
+                  echo "Private repository: r-cmd-check runs its quick runner legs, and every other gated job is skipped. A manual run or the \`full-ci\` label runs everything; so does the repository variable R_ACTIONS_PRIVATE_CI set to \`full\`."
+                fi | tee -a "$GITHUB_STEP_SUMMARY"
               fi
             fi
             if [ "$EVENT" = pull_request ] && [ "${ACTION:-}" = synchronize ] \
@@ -701,6 +705,22 @@ jobs:
             labels=$(jq -r '.[]?' <<<"$LABELS" 2>/dev/null || true)
           fi
           has_label() { grep -qxF -- "$1" <<<"$labels"; }
+
+          # Lean pull requests, where the repository variable R_ACTIONS_PR_CI
+          # is `lean`: one quick R CMD check unless `full-ci` asks for the
+          # full set. Measured 2026-12-31: one push to an unlabelled pull
+          # request started 30 jobs in zutable, 53 in zuhttp and 59 in
+          # zukomp. A push does not count the label, or one put on early
+          # would run the full set for every push after it. Every other event
+          # does, not only the label's own: a second label added during a
+          # full run starts a run that cancels it, and has to replace it
+          # with the same.
+          if [ "$is_pr" = true ] && [ "${PR_CI:-}" = lean ]; then
+            if [ "${ACTION:-}" = synchronize ]; then
+              labels=$(grep -vxF full-ci <<<"$labels" || true)
+            fi
+            has_label full-ci || lean=true
+          fi
 
           # A private repository pays for its minutes, from one monthly
           # allowance the whole account shares, and once that is spent every

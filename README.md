@@ -3109,6 +3109,47 @@ gh label create ci:minimal  --color 0E8A16 --force --description "One quick R CM
 gh label create skip-ci:fuzz --color FBCA04 --force --description "Skip fuzz.yml on this pull request"
 ```
 
+#### Lean pull requests
+
+By default a pull request without a label runs every workflow's quick set,
+which for a package with many callers is still a lot: one push started 30 jobs
+in zutable, 53 in zuhttp and 59 in zukomp (measured 2026-12-31). Set the
+repository variable `R_ACTIONS_PR_CI` to `lean` to turn that round:
+
+| Event | What runs |
+|---|---|
+| a pull request opened, or pushed to | `r-cmd-check`'s `quick-runners`, one Linux R-release check by default |
+| a documentation-only change | no checks |
+| `full-ci` added | the full set, within the [pull-request budgets](#pull-request-budgets) |
+| a push after that | the quick check again |
+| a schedule, a manual run, a push to main | what they ran before |
+
+**`full-ci` is spent by the next push.** Add it when the pull request is
+ready. A push while it is on runs the quick check, and cancels a full run still
+going. For another full run, remove the label and add it again. On every other
+event the label counts, so a second label added during a full run does not
+replace it with the quick check.
+
+What it gives up: nothing but the quick check has to pass before a merge, so a
+memory fault, or a failure on macOS or Windows only, can reach main and show in
+the weekly run. Add `full-ci` to a change in C or C++ that you are unsure of.
+
+Turn it on for one or more repositories, and create the label where it is
+missing. Without `--apply` the script prints what it would change:
+
+```sh
+scripts/setup-pr-ci.sh OWNER/REPO [OWNER/REPO ...] --apply
+scripts/setup-pr-ci.sh OWNER/REPO --off --apply     # back to the default
+```
+
+The callers need `labeled` in their `pull_request` types, as the examples have.
+The variable reaches the gated workflows, `coverage.yml` and a package's own
+jobs behind `changes.yml`. It does not reach `pkgdown.yml`, the other ungated
+workflows, or a package's own ungated jobs. Each gate still takes a runner for
+a few seconds; a calling job can
+[skip without one](#skipping-without-a-runner). The
+[settle timer](#the-settle-timer-and-the-tier-gate) has nothing to delay here.
+
 #### Private repositories
 
 GitHub charges Actions minutes for private repositories only, against one
