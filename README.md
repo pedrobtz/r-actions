@@ -1051,6 +1051,13 @@ in a single valgrind process until the budget is spent; see
 lines to the check and the tests, as sanitizers.yml's does
 ([#75](https://github.com/pedrobtz/r-actions/issues/75)).
 
+The job sets `CLI_NO_THREAD=true`. cli, which testthat loads, otherwise starts
+a thread that is still alive when R exits, and valgrind reports its
+thread-local storage as `possibly lost` in a package that uses no threads
+([#74](https://github.com/pedrobtz/r-actions/issues/74)). A suppression for
+that is no longer needed. A thread your own package leaves running is still
+reported.
+
 `allowed-warnings` is [r-cmd-check.yml's](#allowed-warnings--one-warning-excused-the-rest-still-fatal):
 the check warnings that are not to fail the job, one per line. With a list,
 `error_on` drops to `"error"` and a step re-reads `check/*.Rcheck/00check.log`
