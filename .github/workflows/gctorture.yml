@@ -97,6 +97,17 @@ on:
         type: number
         required: false
         default: 500
+      min-tests:
+        description: >
+          The fewest tests of the suite that must run, skipped ones not
+          counted. Below it the job fails: a skip condition gone wrong
+          otherwise leaves a green run that tortured nothing. With `shards`,
+          each job must run its share, `min-tests` divided by the number of
+          jobs and rounded down. The default, 0, sets no floor; every run
+          prints its number.
+        type: number
+        required: false
+        default: 0
       pr-timeout-minutes:
         description: >
           The job timeout on a pull request: the smaller of this and
@@ -778,6 +789,8 @@ jobs:
         id: run
         shell: bash
         env:
+          MIN_TESTS: ${{ inputs.min-tests }}
+          SHARDS: ${{ strategy.job-total }}
           STEP: ${{ (needs.changes.outputs.profile == 'quick' || startsWith(github.event_name, 'pull_request')) && inputs.quick-step || inputs.step }}
           BUDGET: ${{ inputs.test-timeout-minutes }}
           PR_BUDGET: ${{ inputs.pr-test-timeout-minutes }}
@@ -794,7 +807,16 @@ jobs:
           script=$(mktemp --suffix=.R)
           cat > "$script" <<EOF
           gctorture2(step = $STEP)
-          testthat::test_local(stop_on_failure = TRUE)
+          result <- testthat::test_local(stop_on_failure = TRUE)
+          gctorture2(step = 0)
+          skipped <- as.data.frame(result)[["skipped"]]
+          ran <- sum(!skipped)
+          least <- ${MIN_TESTS:-0} %/% ${SHARDS:-1}
+          cat(sprintf("%d tests ran and %d were skipped.\n", ran, sum(skipped)))
+          if (ran < least) {
+            cat(sprintf("::error::%d tests ran under gctorture, fewer than the %d this job must run (min-tests).\n", ran, least))
+            quit(status = 1)
+          }
           EOF
           # `timeout` sends SIGTERM at the budget and exits 124; if R is
           # still running a minute later it sends SIGKILL, and exits 137.

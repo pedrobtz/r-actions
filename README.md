@@ -1177,6 +1177,11 @@ turns grey, like a run a newer push superseded, and reads as noise.
 timeout. Past it the run is stopped and the job fails with an error that says
 so. 0, the default, sets no budget.
 
+`min-tests` fails the job when fewer tests ran, skipped ones not counted, so
+that a skip condition gone wrong does not leave a green run that tortured
+nothing. Every run prints its number; 0, the default, sets no floor. With
+`shards`, each job must run its share.
+
 Prefer gating the heavy tests instead, where you can. `testthat::test_local()`
 sets `NOT_CRAN`, so anything behind `skip_on_cran()` *will* run here — and
 tests that check limits (row counts, column caps, file sizes) rather than
@@ -2182,8 +2187,11 @@ It is slow, so call it on a schedule or by dispatch. On a pull request,
 builds with Mull and runs the tests unmutated when it changes none, and
 `pr-mutation-minutes` (8) stops mull-runner with a warning. A workflow that
 calls this more than once gives each job its own `artifact-name`, or every
-upload is called `mutation` and all but one are lost. It is reported, never
-gated. Some survivors are equivalent mutants that change nothing observable,
+upload is called `mutation` and all but one are lost. Survivors are reported,
+never gated. What does fail is a run that judged nothing: a test that fails
+before anything is mutated, on any event, and, outside a pull request, fewer
+mutants than `min-mutants` (1). Both used to end green. Set `min-mutants`
+nearer the package's own number to notice a source list that shrank. Some survivors are equivalent mutants that change nothing observable,
 and an allocation-failure branch survives unless the tests inject failures.
 Read the list for statements nothing checks.
 
@@ -2383,9 +2391,15 @@ it meets that in `.agents/assurance.md`, from that repository's
 - a required check with no row;
 - a `done` that no workflow under `.github/workflows/` backs: the row's
   workflow must call the r-actions workflow of that name, or say `(own)`;
+- `sanitizers` marked `done` by a caller without `asan: true`, or with
+  `profile: quick`: ASan never runs there, and the standard asks for both;
 - a required table that is missing or empty;
 - a Boundaries row without an oracle, or with "no crash" as its oracle;
 - an empty cell, or a `gap` or `n/a` with no issue or reason.
+
+A package that is none of the kinds, such as one of plain R, writes `none`
+under `## Kinds`. It needs no checks and no tables, and its Limits rows are
+still read.
 
 A tracked gap, `gap #<issue>`, passes. The file exists to say what is not
 covered yet.

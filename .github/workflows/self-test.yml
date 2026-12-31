@@ -474,7 +474,7 @@ jobs:
         run: |
           python3 -m venv /tmp/mutation-pr
           /tmp/mutation-pr/bin/pip install --quiet pyyaml
-          PATH="/tmp/mutation-pr/bin:$PATH" bash tests/check-mutation-pr.sh select review mull
+          PATH="/tmp/mutation-pr/bin:$PATH" bash tests/check-mutation-pr.sh select review floor mull
 
   r-mutation:
     name: r-mutation mutates the changed R lines, one each, arid skipped

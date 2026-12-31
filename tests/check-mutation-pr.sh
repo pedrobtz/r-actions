@@ -8,16 +8,18 @@
 #   select  mutation.yml's "Choose" step on a crafted mull-runner report
 #   review  mutation-review.yml against a stand-in `gh`, over several runs
 #   mull    Mull's git diff filter on a two-commit fixture (needs Mull: CI)
+#   floor   mutation.yml's run and report steps against a stand-in mull-runner:
+#           a red suite and a run without mutants fail
 #   r       r-mutation.yml's driver on a two-commit fixture package (needs
 #           R with mutator, imputesrcref, covr and testthat: CI)
 #
-# `select` and `review` need Python with PyYAML only. Give the parts to run
-# as arguments; the default is all four.
+# `select`, `review` and `floor` need Python with PyYAML only. Give the parts to run
+# as arguments; the default is all of them.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=${KEEP_WORK:-$(mktemp -d)}; [ -n "${KEEP_WORK:-}" ] || trap 'rm -rf "$work"' EXIT; mkdir -p "$work"
 fx="$root/tests/fixtures/mutation-pr"
-parts=${*:-select review mull r}
+parts=${*:-select review floor mull r}
 mkdir -p "$work/bin"
 
 python3 - "$root/.github/workflows" "$work" <<'PY'
@@ -26,7 +28,7 @@ wf, out = sys.argv[1], sys.argv[2]
 mut = yaml.safe_load(open(f"{wf}/mutation.yml"))
 steps = mut["jobs"]["mutation"]["steps"]
 for s in steps:
-    if s.get("id") in ("base", "install", "build", "run", "choose"):
+    if s.get("id") in ("base", "install", "build", "run", "choose", "survivors"):
         open(f"{out}/mut-{s['id']}.sh", "w").write(s["run"])
 # `on` is True to PyYAML.
 open(f"{out}/arid.txt", "w").write(mut[True]["workflow_call"]["inputs"]["arid"]["default"])
@@ -296,6 +298,35 @@ if has review; then
   want "$d/summary.md" "| mull 0.35.0 | 12 | 10 | 3 | 0 |" "review: a clean run's row"
   want "$d/summary.md" "No mutant of the changed lines survived." "review: a clean run says so"
   grep -q POST "$d/calls" && bad "review: a clean run posted" || ok "review: a clean run posts nothing"
+fi
+
+# --- floor ------------------------------------------------------------------
+
+if has floor; then
+  d="$work/floor"; mkdir -p "$d/src"
+  sed "s#@WS@#$d#" "$fx/mull-report.txt" > "$d/report.txt"
+  # Like mull-runner: non-zero when a mutant survives, a report or none.
+  printf '#!/bin/sh\ncat "$REPORT"\nexit 1\n' > "$work/bin/mull-stub"; chmod +x "$work/bin/mull-stub"
+  floor() {   # floor TEST-EXIT REPORT MIN: leaves $status
+    printf '#!/bin/sh\nexit %s\n' "$1" > "$d/driver"; chmod +x "$d/driver"
+    status=0; : > "$d/summary"
+    ( cd "$d" && export GITHUB_WORKSPACE="$d" RUNNER_TEMP="$d" GITHUB_STEP_SUMMARY="$d/summary" \
+        REPORT="$2" MULL_RUNNER="$work/bin/mull-stub" TESTS=driver BUDGET=0 MIN_MUTANTS="$3"
+      mkdir -p tmp && RUNNER_TEMP="$d/tmp" bash -e "$work/mut-run.sh" && bash -e "$work/mut-survivors.sh" ) \
+      > "$d/log" 2>&1 || status=$?
+  }
+  floor 0 "$d/report.txt" 1
+  [ "$status" = 0 ] && ok "floor: survivors are reported, not failed" || { bad "floor: exit $status"; cat "$d/log"; }
+  floor 3 "$d/report.txt" 1
+  [ "$status" != 0 ] && ok "floor: a suite that fails unmutated fails the job" || bad "floor: a red suite passed"
+  want "$d/log" "::error::driver fails unmutated" "floor: and is named"
+  floor 0 /dev/null 1
+  [ "$status" != 0 ] && ok "floor: a run without mutants fails" || bad "floor: no mutants passed"
+  want "$d/log" "::error::0 mutants were reported, fewer than min-mutants (1)" "floor: and says why"
+  floor 0 /dev/null 0
+  [ "$status" = 0 ] && ok "floor: min-mutants: 0 allows none, as on a pull request" || { bad "floor: 0 failed"; cat "$d/log"; }
+  floor 0 "$d/report.txt" 500
+  [ "$status" != 0 ] && ok "floor: fewer than min-mutants fails" || bad "floor: below the floor passed"
 fi
 
 # --- mull -------------------------------------------------------------------
