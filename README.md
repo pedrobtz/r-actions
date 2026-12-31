@@ -3102,9 +3102,13 @@ makes. The skip shows in the gate's log and job summary, naming the label.
 Labels apply even with `skip-docs-only: false`, which turns off the file rules
 only: a label is a decision someone made about that pull request.
 
-A label applied at creation (`gh pr create --label skip-ci:fuzz`) is in the
-`opened` event and counts from the first run. One added later starts a new
-run, as long as the caller lists `labeled` and `unlabeled` in its
+A label applied at creation (`gh pr create --label full-ci`) makes GitHub send
+two events for the one commit, `opened` and `labeled`. Each caller then starts
+twice, and the concurrency group cancels the first run
+([#132](https://github.com/pedrobtz/r-actions/issues/132)). The cancelled run
+can show as failed jobs with unexpanded names; the second run, on the same
+commit, is the one that counts, so there is nothing to rerun. A label added
+later starts a new run too, as long as the caller lists `labeled` and `unlabeled` in its
 `pull_request` types; the concurrency group cancels the run it replaces.
 
 The labels have to exist in the repository before they can be applied:
