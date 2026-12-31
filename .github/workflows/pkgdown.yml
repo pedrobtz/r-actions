@@ -137,7 +137,7 @@ jobs:
             esac
           done <<< "$BUILD_ENV"
 
-      - uses: r-lib/actions/setup-pandoc@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-pandoc@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
 
       # GitHub's default Ubuntu mirror is at times slow for one machine: in
       # December 2026, 16 of 887 runner jobs took over 5 minutes to install R
@@ -184,11 +184,11 @@ jobs:
           printf '%s\n' "$new" | sudo tee "$list" > /dev/null
           echo "::notice::${first} is slow here ($((was / 1000)) kB/s); apt uses ${second} first ($((now / 1000)) kB/s)."
 
-      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           use-public-rspm: true
 
-      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-r-dependencies@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           extra-packages: any::pkgdown, local::.${{ inputs.extra-packages != '' && format(', {0}', inputs.extra-packages) || '' }}
           needs: website

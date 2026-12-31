@@ -664,7 +664,7 @@ jobs:
           printf '%s\n' "$new" | sudo tee "$list" > /dev/null
           echo "::notice::${first} is slow here ($((was / 1000)) kB/s); apt uses ${second} first ($((now / 1000)) kB/s)."
 
-      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         id: setup-r
         if: steps.base.outputs.skip == 'false'
         continue-on-error: true
@@ -676,7 +676,7 @@ jobs:
       # for mutator's own locations, which that choice uses. Both mutator and
       # imputesrcref by commit: neither is on CRAN at a version with what is
       # used here.
-      - uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-r-dependencies@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         id: setup-deps
         if: steps.base.outputs.skip == 'false' && steps.setup-r.outcome == 'success'
         continue-on-error: true
