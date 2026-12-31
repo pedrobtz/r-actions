@@ -74,7 +74,7 @@ case_() {
     FILES="$7" WORKFLOW_REF="${8:-o/r/.github/workflows/native-checks.yaml@refs/pull/1/merge}" \
     FILE_RULES="${9:-true}" R_ACTIONS_SKIP_R_ONLY="${10:-}" \
     PR_BASE=a PR_HEAD=b BEFORE=c AFTER=d FORCED=false HEAD_SHA=abc123 BRANCH=main \
-    PRIVATE="${PRIVATE-false}" PRIVATE_CI="${PRIVATE_CI:-}" \
+    PRIVATE="${PRIVATE-false}" PRIVATE_CI="${PRIVATE_CI:-}" PR_CI="${PR_CI:-}" \
     ACTION="${ACTION:-}" HEAD_REF=topic HEAD_REPO=o/r RUN_ID=99 \
     R_ACTIONS_QUICK_RUNNERS="${QR:-}" R_ACTIONS_QUICK_CONTAINERS="${QC:-}" \
     bash "$work/gate.sh" >/dev/null 2>&1
@@ -165,6 +165,27 @@ PRIVATE=true PRIVATE_CI=full case_ "private, variable full: as public" "docs-onl
 PRIVATE= API_PRIVATE=true case_ "event silent, API private: quick"  "$Q" schedule null rchk auto "$C"
 PRIVATE= API_PRIVATE=false case_ "event silent, API public: runs"   "$F" schedule null rchk auto "$C"
 PRIVATE= API_PRIVATE=deny case_ "event silent, API fails: runs"     "$F" schedule null rchk auto "$C"
+
+# Lean pull requests (R_ACTIONS_PR_CI=lean): one quick R CMD check, and
+# `full-ci` counts on every pull request event but a push. Nothing else moves.
+FULL="docs-only=false scope=code profile=full"
+PR_CI=lean ACTION=opened case_ "lean, opened: one quick check"         "$Q" pull_request '[]' r-cmd-check auto "$C"
+PR_CI=lean ACTION=synchronize case_ "lean, push: one quick check"      "$Q" pull_request '[]' sanitizers auto "$C"
+PR_CI=lean ACTION=synchronize case_ "lean, profile full: the same"     "$Q" pull_request '[]' valgrind full "$C"
+PR_CI=lean ACTION=synchronize case_ "lean, file rules off: the same"   "$Q" pull_request '[]' fuzz "" "$C" "" false
+PR_CI=lean case_ "lean, pull_request_target: the same"                 "$Q" pull_request_target '[]' fuzz auto "$C"
+PR_CI=lean ACTION=synchronize case_ "lean, docs change: nothing"       "docs-only=true scope=docs profile=quick" pull_request '[]' r-cmd-check auto "README.md"
+PR_CI=lean ACTION=labeled case_ "lean, full-ci added: full"            "$FULL" pull_request '["full-ci"]' sanitizers auto "$C"
+PR_CI=lean ACTION=opened case_ "lean, opened with full-ci: full"       "$FULL" pull_request '["full-ci"]' sanitizers auto "$C"
+PR_CI=lean ACTION=labeled case_ "lean, another label beside full-ci: still full" "$FULL" pull_request '["review","full-ci"]' sanitizers auto "$C"
+PR_CI=lean ACTION=synchronize case_ "lean, push under full-ci: quick"  "$Q" pull_request '["full-ci"]' sanitizers auto "$C"
+PR_CI=lean ACTION=synchronize case_ "lean, push, full-ci and ci:docs: nothing" "docs-only=true scope=docs profile=quick" pull_request '["full-ci","ci:docs"]' sanitizers auto "$C"
+PR_CI=lean case_ "lean, schedule: full"                                "$FULL" schedule null rchk auto "$C"
+PR_CI=lean case_ "lean, dispatch: full"                                "$FULL" workflow_dispatch null rchk auto "$C"
+PR_CI=lean case_ "lean, push to main: unchanged"                       "docs-only=false scope=code profile=quick" push null rchk auto "$C"
+PR_CI=lean PRIVATE=true PRIVATE_CI=full ACTION=synchronize case_ "lean, private set to full: quick" "$Q" pull_request '[]' rchk auto "$C"
+PR_CI=other ACTION=synchronize case_ "another value: as without it"    "$FULL" pull_request '["full-ci"]' sanitizers auto "$C"
+PR_CI=lean ACTION=synchronize KEYS="settle|followup-runners" case_ "lean, push: nothing to settle" "settle=false followup-runners=[]" pull_request '["full-ci"]' sanitizers auto "$C"
 
 # The settle timer: a further push (synchronize) to a pull request whose code
 # changed settles, unless the caller's last completed run on the pull request

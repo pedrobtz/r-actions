@@ -143,12 +143,17 @@ jobs:
     # Not in a private repository, which pays for its minutes, unless asked
     # for: the same rule as the docs-only gate's (README, "Private
     # repositories"), here without a runner. `badge` needs this job, so it is
-    # skipped with it.
+    # skipped with it. Nor on a lean pull request, where `full-ci` counts on
+    # every event but a push (README, "Lean pull requests").
     if: >-
-      !github.event.repository.private
-      || vars.R_ACTIONS_PRIVATE_CI == 'full'
-      || github.event_name == 'workflow_dispatch'
-      || contains(github.event.pull_request.labels.*.name, 'full-ci')
+      (!github.event.repository.private
+        || vars.R_ACTIONS_PRIVATE_CI == 'full'
+        || github.event_name == 'workflow_dispatch'
+        || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+      && (vars.R_ACTIONS_PR_CI != 'lean'
+        || !startsWith(github.event_name, 'pull_request')
+        || (github.event.action != 'synchronize'
+          && contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
@@ -486,6 +491,10 @@ jobs:
         || vars.R_ACTIONS_PRIVATE_CI == 'full'
         || github.event_name == 'workflow_dispatch'
         || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+      && (vars.R_ACTIONS_PR_CI != 'lean'
+        || !startsWith(github.event_name, 'pull_request')
+        || (github.event.action != 'synchronize'
+          && contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
 
