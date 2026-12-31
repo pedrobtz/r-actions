@@ -658,6 +658,7 @@ jobs:
           python3 -m venv /tmp/pak-retry
           /tmp/pak-retry/bin/pip install --quiet pyyaml
           PATH="/tmp/pak-retry/bin:$PATH" bash tests/check-pak-retry.sh
+          PATH="/tmp/pak-retry/bin:$PATH" bash tests/check-partial-cache.sh
 
   rhub-repo:
     name: container jobs use r-hub's R-devel binaries

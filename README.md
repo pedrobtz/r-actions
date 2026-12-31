@@ -2821,7 +2821,7 @@ sweep 17.5, zuhttp's gctorture at step 100 18
 | `mutation.yml` | the changed sources only, or build-only when none changed; mull-runner stopped at the budget with a warning. With `changed-lines-only`, the changed lines only, and the budget counts from the start of the job | `pr-mutate` (`changed`), `pr-mutation-minutes` (8) |
 | `r-mutation.yml` | the changed R lines only, one mutant each, at most `max-mutants`; mutator stopped at the budget, reported in its result | `max-mutants` (50), `pr-mutation-minutes` (8) |
 | `sanitizers.yml` | each UBSan leg builds the package once, inside R CMD check, and verifies that build | — |
-| `r-cmd-check.yml`, `sanitizers.yml` | the R-hub container legs (`containers`, `asan`) restore their dependencies from the cache, newest entry for the image, R version and DESCRIPTION; a schedule and a dispatch install afresh and save | `container-cache` (true) |
+| `r-cmd-check.yml`, `sanitizers.yml` | the R-hub container legs (`containers`, `asan`) restore their dependencies from the cache, newest entry for the image, R version and DESCRIPTION; a schedule and a dispatch install afresh and save; an install stopped by the time limit saves what it had built, and the next push goes on from there | `container-cache` (true) |
 
 Each budget shortens rather than drops: a pull request still runs every kind
 of check it ran before. What it gives up, and where that goes:
