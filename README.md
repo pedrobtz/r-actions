@@ -239,6 +239,22 @@ image as shipped and WARNING with the profile, listing exactly the two
 `-Warray-bounds` lines CRAN's fedora-gcc reported. Set it to `""` to take the
 image as it ships.
 
+#### A dependency that is not on CRAN
+
+Name its repository in `DESCRIPTION`, as CRAN asks:
+
+```
+Additional_repositories: https://pedrobtz.r-universe.dev
+```
+
+Every job that installs the package's dependencies adds those repositories
+after its own, except `arch.yml`, whose `install-dependencies` input is its own command. pak
+does not read the field itself, so before this a package needed a `.Rprofile`
+that set `options(repos)`
+([#162](https://github.com/pedrobtz/r-actions/issues/162)). A `.Rprofile` in
+the repository still takes the place of the job's, repositories included, so
+remove one that is there only for this.
+
 #### `pre-install` — a heavy Suggests with no R-devel binary
 
 A dependency with no binary for the job's R is built from source. For most
@@ -1263,7 +1279,9 @@ package that already does: about the cost of pulling the image and building
 the dependencies.
 
 The image is about 2.4 GB and is rebuilt by hand, so its R-devel can be old.
-`image` and `r` select another image and front end with the same layout.
+`image` and `r` select another image and front end with the same layout. Its
+packages are old too. One that misses a version bound in `DESCRIPTION` is
+installed again, and the job fails by name if it still misses it.
 
 ### `rchk.yml` — rchk static analysis
 

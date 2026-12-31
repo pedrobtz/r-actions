@@ -89,6 +89,11 @@ def mirror_problem(script, has_setup_r):
 # apt (README, "A slow Ubuntu mirror"). setup-r installs four packages with
 # apt itself. A container has its own mirror, and no such list.
 MIRROR_STEP = "apt-mirror"
+
+# DESCRIPTION's Additional_repositories reach pak only through this step, so
+# every job that installs the package's dependencies has it first (#162).
+REPOS_STEP = "extra-repos"
+INSTALLS = re.compile(r"local_install_deps\(|remotes::install_deps\(")
 APT = re.compile(r"^\s*(?:sudo\s+)?(?:\w+=\S+\s+)*apt-get\s", re.M)
 
 
@@ -114,6 +119,7 @@ failures = []
 changes_jobs = {}
 tier_gate_steps = {}
 mirror_steps = {}
+repos_steps = {}
 
 
 def fail(workflow, message):
@@ -312,6 +318,17 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
             if first is not None and (probe is None or probe > first):
                 fail(name, f"job `{job}` uses apt before a step with the id "
                            f"`{MIRROR_STEP}`; copy it from another workflow")
+        if isinstance(triggers, dict) and "workflow_call" in triggers:
+            at = next((i for i, s in enumerate(steps) if s.get("id") == REPOS_STEP), None)
+            if at is not None:
+                # Its `if:` follows the job; the script is the same everywhere.
+                repos_steps[f"{name} {job}"] = {k: v for k, v in steps[at].items() if k != "if"}
+            first = next((i for i, s in enumerate(steps)
+                          if "/setup-r-dependencies@" in str(s.get("uses", ""))
+                          or INSTALLS.search(without_comments(str(s.get("run", ""))))), None)
+            if first is not None and (at is None or at > first):
+                fail(name, f"job `{job}` installs dependencies before a step with the id "
+                           f"`{REPOS_STEP}`; copy it from another workflow")
     if isinstance(triggers, dict):
         for key, spec in ((triggers.get("workflow_call") or {}).get("inputs") or {}).items():
             # A default runs where the caller's image is, so there is no setup-r.
@@ -406,6 +423,13 @@ if mirror_steps:
             fail(where, f"its `{MIRROR_STEP}` step differs from {reference}'s; "
                         f"keep every copy identical")
 
+if repos_steps:
+    reference, step = min(repos_steps.items())
+    for where, other in sorted(repos_steps.items()):
+        if other != step:
+            fail(where, f"its `{REPOS_STEP}` step differs from {reference}'s; "
+                        f"keep every copy identical")
+
 if failures:
     print("Workflow invariants violated:\n", file=sys.stderr)
     for f in failures:
@@ -416,4 +440,5 @@ count = len(list(WORKFLOWS.glob("*.yml")))
 print(f"{count} workflows: permissions are explicit, least-privilege and match WRITERS; no reusable workflow declares concurrency; "
       f"{len(changes_jobs)} carry an identical, fully wired docs-only gate; "
       f"{len(tier_gate_steps)} wait in the settle environment and end with a complete tier gate; "
-      f"{len(mirror_steps)} jobs check the Ubuntu mirror before they use apt.")
+      f"{len(mirror_steps)} jobs check the Ubuntu mirror before they use apt; "
+      f"{len(repos_steps)} read DESCRIPTION's Additional_repositories before they install.")

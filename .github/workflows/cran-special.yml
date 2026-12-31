@@ -640,6 +640,27 @@ jobs:
           r-version: ${{ inputs.r-version }}
           http-user-agent: release
 
+      # pak and install.packages() do not read DESCRIPTION's
+      # Additional_repositories, where CRAN asks a package to name the
+      # repository of a Suggests that is not on CRAN, so every job failed with
+      # "Can't find package zuarrow" (zuactglm#54). Appended to the user
+      # profile, which setup-r writes its own repositories to; a package's own
+      # .Rprofile still replaces it, as it does setup-r's.
+      - name: Use the repositories DESCRIPTION names
+        id: extra-repos
+        if: steps.src.outputs.has-src == 'true'
+        shell: Rscript {0}
+        run: |
+          field <- if (file.exists("DESCRIPTION")) read.dcf("DESCRIPTION", "Additional_repositories")[1] else NA
+          urls <- strsplit(if (is.na(field)) "" else field, "[,[:space:]]+")[[1]]
+          urls <- urls[nzchar(urls)]
+          if (length(urls)) {
+            names(urls) <- paste0("Additional", seq_along(urls))
+            cat("\noptions(repos = c(getOption(\"repos\"), ", paste(deparse(urls), collapse = " "), "))\n",
+                file = "~/.Rprofile", append = TRUE, sep = "")
+            cat("Added", urls, sep = "\n  ")
+          }
+
       - uses: r-lib/actions/setup-r-dependencies@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         if: steps.src.outputs.has-src == 'true'
         with:
@@ -1029,6 +1050,26 @@ jobs:
         with:
           r-version: ${{ inputs.r-version }}
           http-user-agent: release
+
+      # pak and install.packages() do not read DESCRIPTION's
+      # Additional_repositories, where CRAN asks a package to name the
+      # repository of a Suggests that is not on CRAN, so every job failed with
+      # "Can't find package zuarrow" (zuactglm#54). Appended to the user
+      # profile, which setup-r writes its own repositories to; a package's own
+      # .Rprofile still replaces it, as it does setup-r's.
+      - name: Use the repositories DESCRIPTION names
+        id: extra-repos
+        shell: Rscript {0}
+        run: |
+          field <- if (file.exists("DESCRIPTION")) read.dcf("DESCRIPTION", "Additional_repositories")[1] else NA
+          urls <- strsplit(if (is.na(field)) "" else field, "[,[:space:]]+")[[1]]
+          urls <- urls[nzchar(urls)]
+          if (length(urls)) {
+            names(urls) <- paste0("Additional", seq_along(urls))
+            cat("\noptions(repos = c(getOption(\"repos\"), ", paste(deparse(urls), collapse = " "), "))\n",
+                file = "~/.Rprofile", append = TRUE, sep = "")
+            cat("Added", urls, sep = "\n  ")
+          }
 
       # Pandoc, so R CMD build can build the vignettes (below).
       - uses: r-lib/actions/setup-pandoc@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
