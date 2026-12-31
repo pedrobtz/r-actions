@@ -1,0 +1,228 @@
+# Where an account's runner minutes went in the last days: per repository,
+# split by the event that started the run, with the longest wait for a runner.
+#
+# The free plan runs 20 jobs at once across every repository of an account, 5
+# of them macOS, so one package's jobs delay every other's. GitHub shows usage
+# per repository at best, and nothing at all for the waits, so nobody could say
+# which package or which trigger filled the queue (r-actions#105).
+#
+# One caller for the whole account, in whichever repository should hold the
+# issue. It reads public repositories only, with the job's own token.
+on:
+  workflow_call:
+    inputs:
+      repositories:
+        description: >
+          The repositories to count, `owner/name`, one per line. Empty, the
+          default, counts every public repository of the caller's owner that
+          is neither archived nor a fork. One with no run in the period is
+          left out of the report.
+        type: string
+        required: false
+        default: ""
+      days:
+        description: How many days back to count.
+        type: number
+        required: false
+        default: 7
+      issue-title:
+        description: >
+          The issue to write the report to, in the caller's repository. An
+          open issue of this title by the workflow is updated in place, so
+          there is one issue and no weekly notification; otherwise it is
+          opened. Empty writes the job summary only.
+        type: string
+        required: false
+        default: CI runner minutes
+      timeout-minutes:
+        description: Job timeout in minutes.
+        type: number
+        required: false
+        default: 20
+
+jobs:
+  ci-minutes:
+    name: runner minutes
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      issues: write
+    steps:
+      # Two requests for most repositories: the runs, a hundred at a time, and
+      # their jobs through GraphQL, fifty runs at a time. Asked for run by run,
+      # as the REST API has it, the jobs of a week (95 to 189 runs in each of
+      # three packages) would pass the job token's 1,000 requests an hour.
+      - name: Count the minutes
+        id: count
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORIES: ${{ inputs.repositories }}
+          DAYS: ${{ inputs.days }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -eu
+          cat > "${RUNNER_TEMP}/minutes.py" <<'PY'
+          import collections, concurrent.futures, datetime, json, os, re, subprocess, sys, time
+
+          def when(text):
+              return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+          def gh(*args):
+              for attempt in range(4):
+                  p = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+                  if p.returncode == 0:
+                      return json.loads(p.stdout)
+                  # A 404 or a 403 is an answer; a 502 is a bad moment.
+                  if "HTTP 4" in p.stderr or attempt == 3:
+                      raise RuntimeError(p.stderr.strip().splitlines()[-1] if p.stderr.strip() else "gh api failed")
+                  time.sleep(5 * (attempt + 1))
+
+          DAYS = max(1, int(float(os.environ["DAYS"])))
+          since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=DAYS)
+          stamp = since.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          def repositories():
+              given = os.environ["REPOSITORIES"].split()
+              if given:
+                  return given
+              found, page = [], 1
+              while True:
+                  batch = gh(f"users/{os.environ['OWNER']}/repos?type=owner&per_page=100&page={page}")
+                  found += [r["full_name"] for r in batch
+                            if not (r["archived"] or r["fork"] or r["private"])]
+                  if len(batch) < 100:
+                      return found
+                  page += 1
+
+          QUERY = """query($ids: [ID!]!) { nodes(ids: $ids) { ... on WorkflowRun { id checkSuite {
+            checkRuns(first: 100) { totalCount nodes { name startedAt completedAt conclusion } } } } } }"""
+          EVENTS = ["pull_request", "push", "schedule", "workflow_dispatch"]
+
+          def count(repo):
+              runs, page = [], 1
+              while page <= 10:   # the API lists 1,000 runs of a search at most
+                  got = gh(f"repos/{repo}/actions/runs?created=>={stamp}&per_page=100&page={page}")
+                  runs += got["workflow_runs"]
+                  if len(got["workflow_runs"]) < 100:
+                      break
+                  page += 1
+              out = {"repo": repo, "runs": len(runs), "minutes": collections.Counter(), "own_pr": 0.0,
+                     "macos": 0.0, "windows": 0.0, "wait": 0.0, "jobs": collections.Counter(),
+                     "partial": got["total_count"] > len(runs)}
+              by_id = {r["node_id"]: r for r in runs}
+              ids = list(by_id)
+              for i in range(0, len(ids), 50):
+                  args = ["graphql", "-f", "query=" + QUERY]
+                  for x in ids[i:i + 50]:
+                      args += ["-f", "ids[]=" + x]
+                  for node in gh(*args)["data"]["nodes"]:
+                      if not node or not node.get("checkSuite"):
+                          continue
+                      run = by_id[node["id"]]
+                      event = run["event"].replace("pull_request_target", "pull_request")
+                      event = event if event in EVENTS else "other"
+                      shared = bool(run.get("referenced_workflows"))
+                      jobs = node["checkSuite"]["checkRuns"]
+                      out["partial"] |= jobs["totalCount"] > len(jobs["nodes"])
+                      starts = []
+                      for job in jobs["nodes"]:
+                          if not job["startedAt"] or not job["completedAt"] or job["conclusion"] == "SKIPPED":
+                              continue
+                          start = when(job["startedAt"])
+                          starts.append(start)
+                          spent = max(0.0, (when(job["completedAt"]) - start).total_seconds() / 60)
+                          out["minutes"][event] += spent
+                          name = job["name"].lower()
+                          for system in ("macos", "windows"):
+                              if system in name:
+                                  out[system] += spent
+                          # A job of a called workflow is named "caller / job".
+                          if event == "pull_request" and not (shared and " / " in job["name"]):
+                              out["own_pr"] += spent
+                          # A matrix is one line: its legs differ in the last brackets.
+                          leg = re.sub(r" \([^()]*\)$", "", job["name"])
+                          out["jobs"][(repo, run["name"], leg)] += spent
+                      # A run waits from its start to its first job's, whose
+                      # runner nothing but the queue holds back. A rerun starts
+                      # later than the run was created.
+                      if starts:
+                          begun = when(run.get("run_started_at") or run["created_at"])
+                          out["wait"] = max(out["wait"], (min(starts) - begun).total_seconds() / 60)
+              return out
+
+          results, failed = [], []
+          with concurrent.futures.ThreadPoolExecutor(4) as pool:
+              jobs = {pool.submit(count, r): r for r in repositories()}
+              for f in concurrent.futures.as_completed(jobs):
+                  try:
+                      results.append(f.result())
+                  except Exception as e:
+                      failed.append(jobs[f])
+                      print(f"::warning::{jobs[f]} was not counted: {e}")
+          if not results:
+              sys.exit("::error::no repository could be counted")
+          results = sorted((r for r in results if r["runs"]), key=lambda r: (-sum(r["minutes"].values()), r["repo"]))
+
+          def n(x):
+              return f"{x:,.0f}"
+
+          def cell(text):   # a job's name is text someone else chose
+              return text.replace("|", "\\|").replace("`", "'").replace("\n", " ")
+
+          total = collections.Counter()
+          for r in results:
+              total.update(r["minutes"])
+          everything = sum(total.values())
+          own, mac = sum(r["own_pr"] for r in results), sum(r["macos"] for r in results)
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          lines = [
+              f"{n(everything)} runner-minutes in {sum(r['runs'] for r in results):,} runs of {len(results)} repositories, "
+              f"in the {DAYS} days to {today}.",
+              "",
+              f"- Pull requests used {n(total['pull_request'])}, of which {n(own)} in the repositories' own jobs "
+              "rather than a shared workflow's.",
+              f"- macOS used {n(mac)}, and Windows {n(sum(r['windows'] for r in results))}, going by the jobs' names.",
+              f"- The longest wait for a first runner was {n(max([r['wait'] for r in results], default=0))} minutes.",
+              "",
+              "| Repository | Total | Pull requests | of which own jobs | Push | Schedule | Dispatch | Other | macOS | Longest wait |",
+              "|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|"]
+          for r in results:
+              m = r["minutes"]
+              lines.append(f"| {r['repo'].split('/')[-1]}{'*' if r['partial'] else ''} | {n(sum(m.values()))} | {n(m['pull_request'])} "
+                           f"| {n(r['own_pr'])} | {n(m['push'])} | {n(m['schedule'])} | {n(m['workflow_dispatch'])} | {n(m['other'])} "
+                           f"| {n(r['macos'])} | {n(r['wait'])} |")
+          if any(r["partial"] for r in results):
+              lines += ["", "\\* More runs or jobs than the API lists; the figures are too low."]
+          if failed:
+              lines += ["", "Not counted, see the log: " + ", ".join(sorted(failed)) + "."]
+          top = collections.Counter()
+          for r in results:
+              top.update(r["jobs"])
+          lines += ["", "### The 20 jobs that used most, a matrix counted as one", "", "| Repository | Workflow | Job | Minutes |", "|:--|:--|:--|--:|"]
+          for (repo, workflow, job), spent in top.most_common(20):
+              lines.append(f"| {repo.split('/')[-1]} | {cell(workflow or '')} | {cell(job)} | {n(spent)} |")
+          lines += ["", "All figures are minutes, of jobs that have finished. A rerun counts its last attempt only."]
+          with open("ci-minutes.md", "w") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+          python3 "${RUNNER_TEMP}/minutes.py"
+          { echo "## CI runner minutes"; echo; cat ci-minutes.md; } >> "$GITHUB_STEP_SUMMARY"
+          cat ci-minutes.md
+
+      - name: Write the issue
+        id: issue
+        if: inputs.issue-title != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: ${{ inputs.issue-title }}
+        run: |
+          set -eu
+          # The workflow's own issue only: anyone can open one of this title.
+          number=$(gh issue list --state open --app github-actions --limit 100 --json number,title \
+            | jq -r --arg t "$TITLE" '[.[] | select(.title == $t) | .number] | min // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file ci-minutes.md
+          else
+            gh issue create --title "$TITLE" --body-file ci-minutes.md
+          fi

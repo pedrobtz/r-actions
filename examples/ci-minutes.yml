@@ -1,0 +1,16 @@
+# One caller for a whole account, in the repository that should hold the
+# issue. It counts every public repository of the owner.
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+name: ci-minutes
+
+permissions: {}
+
+jobs:
+  ci-minutes:
+    permissions:
+      issues: write
+    uses: pedrobtz/r-actions/.github/workflows/ci-minutes.yml@v1

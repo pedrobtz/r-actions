@@ -2561,6 +2561,45 @@ credentials and rerun the workflow, which then makes the release.
 | `file` | `CRAN-SUBMISSION` | path of the submission record |
 | `bump` | `true` | open the `<version>.9000` pull request |
 
+### `ci-minutes.yml` — where an account's runner minutes go
+
+The free plan runs 20 jobs at once across all repositories of an account, 5 of
+them on macOS, so one repository's jobs delay every other's. This workflow
+counts the last week and writes one issue, updated in place each time:
+
+```yaml
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  ci-minutes:
+    permissions:
+      issues: write
+    uses: pedrobtz/r-actions/.github/workflows/ci-minutes.yml@v1
+```
+
+One caller serves the whole account; put it in the repository that should hold
+the issue. For each repository the table has the minutes by event (pull
+request, push, schedule, dispatch), those of the pull requests that went to the
+repository's own jobs rather than a shared workflow's, the macOS minutes, and
+the longest wait for a runner. Below it are the 20 jobs that used most.
+
+| Input | Default | |
+|---|---|---|
+| `repositories` | every public one of the owner, not archived, not a fork | `owner/name`, one per line |
+| `days` | 7 | how far back to count |
+| `issue-title` | `CI runner minutes` | the issue to write; empty for the job summary only |
+| `timeout-minutes` | 20 | |
+
+A wait is measured from a run's start to its first job's, since later jobs may
+be waiting for an earlier one. macOS and Windows are recognised by the job's
+name. The event is known and the `quick` or `full` profile is not, so a pull
+request labelled `full-ci` counts with the rest. Counted on 31 December 2026,
+81 repositories with 4,656 runs took 88 seconds and 37 of the 1,000 GraphQL
+points the job's token has an hour.
+
 ### `cran-checks.yml` — read CRAN's check results every day
 
 CRAN re-checks every published package on its own farm, on flavours and

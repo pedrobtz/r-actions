@@ -388,6 +388,19 @@ jobs:
           /tmp/analyzer/bin/pip install --quiet pyyaml
           PATH="/tmp/analyzer/bin:$PATH" bash tests/check-analyzer-skip.sh
 
+  ci-minutes:
+    name: the runner-minutes report counts each job once, where it belongs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run ci-minutes.yml's steps against a stub gh
+        run: |
+          python3 -m venv /tmp/ci-minutes
+          /tmp/ci-minutes/bin/pip install --quiet pyyaml
+          PATH="/tmp/ci-minutes/bin:$PATH" bash tests/check-ci-minutes.sh
+
   alloc-interposer:
     name: alloc-failure interposer is transparent
     # The one piece of C this repository ships. It sits in a heredoc inside
