@@ -17,6 +17,7 @@ WORKFLOWS = pathlib.Path(".github/workflows")
 # one needs. Anything else must be read-only.
 WRITERS = {
     "ci-label.yml": {"actions": "read", "issues": "write"},
+    "ci-minutes.yml": {"issues": "write"},
     "coverage.yml": {"contents": "write"},
     "cran-accepted.yml": {"contents": "write", "pull-requests": "write", "issues": "write"},
     "cran-checks.yml": {"issues": "write"},
@@ -40,6 +41,7 @@ GATED = {
 UNGATED = {
     "assurance.yml": "the file it checks is Markdown under a dot directory, which the gate calls documentation",
     "ci-label.yml": "it runs after another workflow completes on the default branch, where there is no diff",
+    "ci-minutes.yml": "it runs on a schedule, over other repositories",
     "cran-accepted.yml": "it runs on a schedule, where there is no diff",
     "cran-checks.yml": "it runs on a schedule, where there is no diff",
     "cran-release.yml": "it runs on a push that changes CRAN-SUBMISSION, never on a diff of code",

@@ -600,6 +600,19 @@ jobs:
           /tmp/shards/bin/pip install --quiet pyyaml
           PATH="/tmp/shards/bin:$PATH" bash tests/check-gctorture-shards.sh
 
+  ci-minutes:
+    name: the runner-minutes report counts each job once, where it belongs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run ci-minutes.yml's steps against a stub gh
+        run: |
+          python3 -m venv /tmp/ci-minutes
+          /tmp/ci-minutes/bin/pip install --quiet pyyaml
+          PATH="/tmp/ci-minutes/bin:$PATH" bash tests/check-ci-minutes.sh
+
   pak-retry:
     name: container installs retry a failed download, from P3M first
     # A container leg that gave up on one flaky download cost a whole rerun,
