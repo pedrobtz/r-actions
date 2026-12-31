@@ -52,6 +52,12 @@ permissions:
 jobs:
   release:
     name: tag the submission
+    # A push releases from the default branch only. The record reaches it
+    # through a pull request, and a push of that branch used to tag, release
+    # and open the bump before review, then again at the merge (zumime#167,
+    # decimal#83, dazdiff#75, zugrpc#111). The callers in the packages have
+    # no `branches:` filter, so the check is here. A manual run is not held.
+    if: github.event_name != 'push' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -238,6 +244,7 @@ jobs:
           fi
 
       - name: Open the development-version pull request
+        id: bump
         if: steps.record.outputs.skip != 'true' && inputs.bump
         env:
           PKG: ${{ steps.record.outputs.pkg }}
@@ -249,6 +256,18 @@ jobs:
           dev="${VERSION}.9000"
 
           git fetch --quiet origin "$BASE"
+          bot="41898282+github-actions[bot]@users.noreply.github.com"
+
+          # The branch is rebuilt by force, so it must hold nothing but this
+          # step's own commits: zumime#167's was a person's, and lost them.
+          if git fetch --quiet origin "refs/heads/${branch}" 2>/dev/null; then
+            others="$(git log --format='%h %ae %s' "origin/${BASE}..FETCH_HEAD" | awk -v bot="$bot" '$2 != bot')"
+            if [ -n "$others" ]; then
+              echo "::warning::${branch} has commits this workflow did not make, so it is left as it is. Bump the version there, or delete the branch and rerun."
+              printf '%s\n' "$others"
+              exit 0
+            fi
+          fi
           git switch --quiet --force-create "$branch" "origin/${BASE}"
 
           on_base="$(sed -n 's/^Version:[[:space:]]*//p' DESCRIPTION | tr -d '\r')"
@@ -266,7 +285,7 @@ jobs:
           fi
 
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email "$bot"
           git commit --quiet -am "Post-release: ${PKG} ${dev} [skip ci]"
           # A resubmission rebuilds the branch from the new default branch.
           git push --quiet --force origin "HEAD:refs/heads/${branch}"
