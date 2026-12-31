@@ -610,8 +610,8 @@ jobs:
       # Before anything is installed, pre-install included. r-hub builds
       # R-devel binaries of the common packages, and P3M builds none for Linux.
       # Its Ubuntu images are meant to list that repository, but add it only
-      # when `uname -p` says x86_64, and since they moved to Ubuntu 26.04 (19
-      # October 2026) they come without it. Measured: zucbor installed 47
+      # when `uname -p` says x86_64. Ubuntu 26.04's says `unknown`, so since
+      # they moved to it (19 October 2026) they come without it. Measured: zucbor installed 47
       # packages with 0 built from source before the move and 47 of 47 after;
       # decimal's clang23 spent 11 minutes on arrow alone and ran out of its 15.
       # An image that lists the repository is left as it is.
@@ -633,8 +633,16 @@ jobs:
           there <- function(url) tryCatch(
             suppressWarnings(length(readLines(paste0(url, "/src/contrib/PACKAGES"), n = 1L)) == 1L),
             error = function(e) FALSE)
+          # arrow's libc++ binary links a library the images lack, and tests
+          # that need arrow then skip (38 of decimal's under clang-asan). It
+          # was the only one of the 271 libc++ binaries that did not load, and
+          # all 297 of the others did (31 December 2026).
+          ready <- !libcxx || system("apt-get update -qq && apt-get install -y -qq liburiparser1") == 0L
+          if (!ready) cat("::warning::could not install liburiparser1: r-hub's arrow will not load.\n")
           if (any(grepl("r-hub/repos", getOption("repos"), fixed = TRUE))) {
             cat("The image already uses r-hub's binaries.\n")
+          } else if (!ready) {
+            cat("Leaving r-hub's binaries out: dependencies are built from source.\n")
           } else if (R.version$arch != "x86_64" || !there(url)) {
             cat("::notice::no r-hub binaries for this image (", url, "): dependencies are built from source.\n", sep = "")
           } else {

@@ -261,7 +261,9 @@ r-hub's Ubuntu images stopped listing that repository when they moved to Ubuntu
 for zucbor, which had built none the week before. The jobs above now add the
 repository themselves when the image does not list it, before `pre-install`
 runs. An image that lists it, or that r-hub has no binaries for, is left as it
-is.
+is. The libc++ images also get `liburiparser1`, which r-hub's arrow needs there
+and they lack; without it arrow installs but does not load, and tests that need
+it skip.
 
 `pre-install` is a shell command run just before each of those jobs
 installs the package's dependencies, so a caller can put in a binary first.
