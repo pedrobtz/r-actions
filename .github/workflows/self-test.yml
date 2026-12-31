@@ -114,6 +114,21 @@ jobs:
           /tmp/asan-lib/bin/pip install --quiet pyyaml
           PATH="/tmp/asan-lib/bin:$PATH" bash tests/check-asan-lib.sh
 
+  ubsan-steps:
+    name: UBSan's checks know an uninstrumented build from an empty one
+    # A package with only R_init_<pkg> could not run sanitizers.yml, and a
+    # job whose R never installed read as a UBSan finding (#68, #93).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the steps against a stub R and nm
+        run: |
+          python3 -m venv /tmp/ubsan-steps
+          /tmp/ubsan-steps/bin/pip install --quiet pyyaml
+          PATH="/tmp/ubsan-steps/bin:$PATH" bash tests/check-ubsan-steps.sh
+
   report:
     name: fuzz findings are described and reported once each
     # A key that moves with line numbers files a duplicate issue every

@@ -593,7 +593,9 @@ integer overflow, misaligned pointers, out-of-bounds indexing, invalid casts
 and similar. Every report from every process is collected, including processes
 the tests spawn. The job **fails if there are any**, and lists each distinct
 site with a count, the way CRAN's own logs do. Before running the suite it
-verifies with `nm` that the installed shared object really is instrumented.
+verifies with `nm` that the installed shared object really is instrumented; C
+with nothing in it for UBSan to check, such as `R_init_<pkg>` alone, passes when
+every compile line carried the flag.
 
 ```yaml
 jobs:
@@ -816,7 +818,11 @@ jobs:
 
 `profile: quick` skips this job and keeps UBSan; see [Quick by default, full on demand](#quick-by-default-full-on-demand).
 
-`asan-run` replaces `R CMD check` with a command of your own. The default path
+The default run is `R CMD check --ignore-vignettes`, on a tarball built without
+vignettes: the job is about the C under the tests, and checking vignettes that
+were never built runs code a vignette with `eval = FALSE` does not.
+
+`asan-run` replaces it with a command of your own. The default path
 is fine for most packages — measured at about two minutes on a package with
 five Suggests, which pak resolved as binaries from the image's own repository
 rather than building them. Reach for `asan-run` when that does not hold: a
