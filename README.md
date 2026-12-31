@@ -1205,7 +1205,7 @@ and step 100 on a schedule, or by hand before a release.
 [`examples/gctorture.yml`](examples/gctorture.yml) does that with
 `profile: auto`: a pull request, `full-ci` included, runs `quick-step` under
 `pr-test-timeout-minutes` (10), and `schedule` and `workflow_dispatch` run
-`step`, daily while in active development and weekly after. Until v1.59.0
+`step`, the schedule once a week. Until v1.59.0
 `auto` meant step 100 on a `full-ci` pull request, and the example carried a
 hand-written profile expression to avoid it; that expression still works.
 
@@ -1578,9 +1578,8 @@ rather than being cancelled mid-run.
 
 How often to schedule the long run depends on how much code is fuzzed and how
 often it changes. Every pull request already gets a short run, so a small or
-vendored target whose code rarely changes gets little from re-fuzzing nightly,
-and a weekly run is enough. A large parser under active work is worth fuzzing
-nightly.
+vendored target whose code rarely changes gets little from re-fuzzing often. A
+weekly run is enough, for a large parser under active work too.
 
 A finding fails the job, and the input that caused it is uploaded as an
 artifact so it can be replayed. That includes UBSan reports, which by default
