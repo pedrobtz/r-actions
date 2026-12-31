@@ -224,4 +224,22 @@ for bad in "nomatch" "lib xprobe" "|" "$(printf 'p%d|' $(seq 1 17))"; do
     '[ "$rc" = 1 ] && grep -q "::error::exempt-callers" "$work/range.log"'
 done
 
+# The shell that starts the command is neither counted nor failed (#161). Here
+# it outlives the program, so its own count would be the last one written.
+range_sh() {   # range_sh: the range step with a shell around the same programs
+  ( cd "$work" && rm -f floor.count total.count exempt.count && : > range.out && \
+    env GITHUB_WORKSPACE="$work" GITHUB_OUTPUT="$work/range.out" ALLOC_EXEMPT_CALLERS="" CAP=1000 \
+      BASELINE_COMMAND="$work/xprobe startup; s=\$?; X=\$(pwd); exit \$s" \
+      RUN_COMMAND="$work/xprobe; s=\$?; X=\$(pwd); exit \$s" \
+      bash "$work/range.sh" > "$work/range.log" 2>&1; echo $? )
+}
+rc=$(range_sh)
+check "range: a shell around the workload changes neither figure ($(out floor), $(out total))" \
+  '[ "$rc" = 0 ] && [ "$(out floor)" = "$floor_p" ] && [ "$(out total)" = "$total_p" ]'
+shell_hit=0
+for n in $(seq 1 60); do
+  env LD_PRELOAD="$work/failmalloc.so" ALLOC_FAIL_AT="$n" sh -c 'x=1; y=$x$x; exit 0' >/dev/null 2>&1 || shell_hit=$((shell_hit + 1))
+done
+check "no position fails the shell's own allocations" '[ "$shell_hit" -eq 0 ]'
+
 exit "$fail"

@@ -48,6 +48,10 @@ on:
           A small driver aimed at the paths that allocate beats the whole
           suite here, both because the sweep multiplies its cost and because
           a failure is easier to attribute when less is happening.
+
+          The shell that starts the command is neither counted nor failed.
+          Any other program it runs is, `make` included, and the last one to
+          exit writes the count, so end with the workload itself.
         type: string
         required: true
       baseline-run:
@@ -754,6 +758,7 @@ jobs:
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
+          #include <unistd.h>
 
           static void *(*real_malloc)(size_t);
           static void *(*real_calloc)(size_t, size_t);
@@ -764,6 +769,7 @@ jobs:
           static long counter = 0;
           static int  ready = 0;
           static int  resolving = 0;
+          static int  in_shell = 0;  /* a shell starts the workload; it is not it */
 
           static char   arena[1 << 16];
           static size_t arena_used = 0;
@@ -813,6 +819,25 @@ jobs:
             }
           }
 
+          /* `run` goes through `sh -c`, and the shell loads this file too. With
+             a C driver that allocates little, the sweep's first positions
+             failed the shell's own allocations before it started the driver
+             ("sh: 0: Out of space"), and the shell, exiting last, overwrote
+             the driver's count with its own (#161). So a shell counts and
+             fails nothing. readlink allocates nothing. */
+          static int is_shell(void) {
+            static const char *const names[] = {"sh", "dash", "bash", "busybox"};
+            char exe[1024];
+            ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+            if (n <= 0) return 0;
+            exe[n] = '\0';
+            const char *base = strrchr(exe, '/');
+            base = base ? base + 1 : exe;
+            for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+              if (strcmp(base, names[i]) == 0) return 1;
+            return 0;
+          }
+
           static void init(void) {
             if (ready || resolving) return;
             resolving = 1;
@@ -823,6 +848,7 @@ jobs:
             const char *e = getenv("ALLOC_FAIL_AT");
             fail_at = e ? atol(e) : 0;
             parse_exempt(getenv("ALLOC_EXEMPT_CALLERS"));
+            in_shell = is_shell();
             resolving = 0;
             ready = 1;
           }
@@ -852,6 +878,7 @@ jobs:
              exempt allocation never gets here, so it is not counted and
              cannot be failed, in the baseline as in the sweep. */
           static int should_fail(void) {
+            if (in_shell) return 0;
             long n = ++counter;
             return fail_at > 0 && n == fail_at;
           }
@@ -914,6 +941,8 @@ jobs:
 
           __attribute__((destructor))
           static void report(void) {
+            init();
+            if (in_shell) return;
             write_count("ALLOC_COUNT_FILE", counter);
             write_count("ALLOC_EXEMPT_COUNT_FILE", exempted);
           }
