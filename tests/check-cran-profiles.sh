@@ -91,6 +91,18 @@ expect clang23 CXXFLAGS "-O3 -Wall -pedantic -frtti -Wp,-D_FORTIFY_SOURCE=3 -Wno
   "clang23: fedora-clang's CXXFLAGS"
 expect clang23 CXX "clang++-23 -stdlib=libc++ -std=gnu++20" "clang23: libc++ kept, CRAN's C++20 default restored"
 
+# Fortran on clang23: flang's runtime is linked and free-form sources get the
+# image's flags. A stub flang answers -print-file-name.
+mkdir -p "$work/fbin"
+printf '#!/bin/sh\n[ "$1" = -print-file-name=libflang_rt.runtime.a ] && echo /llvm/libflang_rt.runtime.a\n' > "$work/fbin/flang-new-23"
+chmod +x "$work/fbin/flang-new-23"
+run_step flang clang23 cran "$FEDORA_CONF"$'FC = gfortran\nFFLAGS = -g -O2\nFCFLAGS = -g -O2\nFLIBS = -lgfortran\n' \
+  "$CLANG_IMAGE"$'FC='"$work/fbin/flang-new-23"$'\nFFLAGS=-O2 -pedantic\n'
+expect flang FLIBS "-lgfortran /llvm/libflang_rt.runtime.a" "clang23: flang's runtime is linked"
+expect flang FCFLAGS "-O2 -pedantic" "clang23: FCFLAGS follows the image's FFLAGS"
+run_step noflang clang23 cran "$FEDORA_CONF"$'FC = gfortran\nFCFLAGS = -g -O2\nFLIBS = -lgfortran\n' "$CLANG_IMAGE"
+expect noflang FLIBS "-lgfortran" "clang23: nothing is added for another Fortran compiler"
+
 # An image with no CRAN flavor: CRAN's warning flags on top of its own.
 run_step other ubuntu-next cran "$UBUNTU_CONF" ""
 expect other CFLAGS "-g -O2 -Wall -pedantic -Wstrict-prototypes" "other image: warning flags appended to CFLAGS"
