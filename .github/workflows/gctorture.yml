@@ -50,6 +50,26 @@ on:
         type: number
         required: false
         default: 100
+      shards:
+        description: >
+          Split the run at `step` over this many jobs, 1 to 16, each with its
+          own share of the tests. The default, 1, is one job, as before.
+
+          The unit is a `test_that()` (or `describe()`, `it()`) call, not a
+          file: a job keeps every n-th one, counted over the whole suite, and
+          everything else at the top level of its files. Every test runs in
+          exactly one job. Splitting by file would leave a suite with one
+          long file as slow as that file: on zuray one of 25 took 22 of 113
+          minutes. No job is shorter than the longest single test, nor than
+          the install and compile that each repeats.
+
+          A test must not need another test of its file to have run first.
+          The `timeout-minutes` and `test-timeout-minutes` budgets apply to
+          each job. A run at `quick-step`, so every pull request, stays one
+          job: it is short already, and runners are shared.
+        type: number
+        required: false
+        default: 1
       profile:
         description: >
           `quick` runs at `quick-step` in place of `step`. Anything else,
@@ -477,6 +497,17 @@ jobs:
   gctorture:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    # An expression has no arithmetic and no range, so the list for each number
+    # of shards is looked up: entry n is 1 to n, and entry 0 is for the runs
+    # that are never split (`cond && 0 || n` would always be n, as 0 is
+    # false). An out-of-range `shards` finds nothing, and the
+    # job fails to start rather than running part of the suite.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON('[[1],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6],[1,2,3,4,5,6,7],[1,2,3,4,5,6,7,8],[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9,10],[1,2,3,4,5,6,7,8,9,10,11],[1,2,3,4,5,6,7,8,9,10,11,12],[1,2,3,4,5,6,7,8,9,10,11,12,13],[1,2,3,4,5,6,7,8,9,10,11,12,13,14],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]]')[needs.changes.outputs.profile != 'quick' && !startsWith(github.event_name, 'pull_request') && inputs.shards || 0] }}
+    # One job keeps the name it had, which a required check may go by.
+    name: ${{ strategy.job-total > 1 && format('gctorture ({0} of {1})', matrix.shard, strategy.job-total) || 'gctorture' }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
@@ -530,6 +561,67 @@ jobs:
               *) echo "Ignoring malformed env line: $line" >&2 ;;
             esac
           done
+
+      # Rewrites the test files of this checkout. Each kept expression goes back
+      # to the line it was on, so that a failure names the right one.
+      - name: Keep this job's share of the tests
+        id: shard
+        if: strategy.job-total > 1
+        shell: Rscript {0}
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          shard <- as.integer(Sys.getenv("SHARD"))
+          shards <- as.integer(Sys.getenv("SHARDS"))
+          stopifnot(shard >= 1L, shard <= shards)
+
+          # A unit is a top-level call with a test in it: `test_that()` itself,
+          # or a loop or `if` around some. An assignment is not, for it may
+          # define a function that makes tests, which the rest calls.
+          is_unit <- function(e) {
+            is.call(e) &&
+              !as.character(e[[1]])[1] %in% c("<-", "<<-", "=", "->", "function") &&
+              any(c("test_that", "describe", "it") %in% all.names(e))
+          }
+
+          # Files in the C locale's order, so that every job counts alike.
+          files <- sort(
+            list.files("tests/testthat", "^test.*[.][rR]$", full.names = TRUE),
+            method = "radix"
+          )
+          total <- 0L
+          mine <- 0L
+          for (file in files) {
+            exprs <- parse(file, keep.source = TRUE, encoding = "UTF-8")
+            refs <- attr(exprs, "srcref")
+            unit <- vapply(exprs, is_unit, NA)
+            # A file without a unit is one itself: it may have expectations
+            # outside of any test, or make its tests in a way not seen here.
+            number <- total + seq_len(max(sum(unit), 1L))
+            total <- max(number)
+            here <- (number - 1L) %% shards + 1L == shard
+            mine <- mine + sum(here)
+            if (!any(here)) {
+              unlink(file)
+              next
+            }
+            if (!any(unit) || all(here)) next
+            keep <- !unit
+            keep[unit] <- here
+            lines <- character(refs[[length(refs)]][3])
+            for (ref in refs[keep]) {
+              at <- seq(ref[1], ref[3])
+              text <- as.character(ref)
+              if (nzchar(lines[ref[1]])) text[1] <- paste0(lines[ref[1]], "; ", text[1])
+              lines[at] <- text
+            }
+            writeLines(enc2utf8(lines), file, useBytes = TRUE)
+          }
+          cat(sprintf("Job %d of %d: %d of %d tests\n", shard, shards, mine, total))
+          if (total < shards) {
+            cat(sprintf("::warning::%d jobs for %d tests: some have none.\n", shards, total))
+          }
 
       # A pull request runs at `quick-step` whatever its labels, under
       # `pr-test-timeout-minutes`: `full-ci` made it step 100, which took

@@ -536,6 +536,26 @@ jobs:
           /tmp/pr-tests/bin/pip install --quiet pyyaml
           PATH="/tmp/pr-tests/bin:$PATH" bash tests/check-pr-tests.sh
 
+  gctorture-shards:
+    name: a split gctorture run has every test in exactly one job
+    # A test that no job has is a check that silently got weaker: every job
+    # is green, and nothing says that something did not run.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          use-public-rspm: true
+      - name: Install testthat
+        run: Rscript -e 'install.packages("testthat")'
+      - name: Split a fixture suite and run the parts
+        run: |
+          python3 -m venv /tmp/shards
+          /tmp/shards/bin/pip install --quiet pyyaml
+          PATH="/tmp/shards/bin:$PATH" bash tests/check-gctorture-shards.sh
+
   pak-retry:
     name: container installs retry a failed download, from P3M first
     # A container leg that gave up on one flaky download cost a whole rerun,
