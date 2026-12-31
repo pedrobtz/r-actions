@@ -1393,6 +1393,7 @@ jobs:
       # missing Suggests as an ERROR, not a NOTE. _R_CHECK_FORCE_SUGGESTS_
       # below is the backstop for any that still will not install.
       - name: Install dependencies
+        id: deps-install
         run: |
           set -eu
           # pak in an R-hub container, from P3M's source repository first and
@@ -1436,6 +1437,33 @@ jobs:
         with:
           path: ${{ steps.deps-lib.outputs.path }}
           key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}
+
+      # An install that ran out of time is saved too. A cold cache could not
+      # be filled by a pull request: building everything took 14 minutes of
+      # the 15 allowed, nothing was saved, and the next push started from
+      # nothing again (zutable#147, #181). pak moves a package into the
+      # library once it is built, so what is there is whole; its lock and
+      # work directories are not. The key ends in this run's own, so the
+      # restore keys above find it and no complete entry is replaced.
+      - name: Tidy a dependency library that is not complete
+        id: deps-partial
+        if: cancelled() && inputs.container-cache && steps.deps-install.outcome == 'cancelled'
+        env:
+          DEPS_LIB: ${{ steps.deps-lib.outputs.path }}
+        run: |
+          set -eu
+          rm -rf "${DEPS_LIB:?}"/00LOCK* "${DEPS_LIB:?}/_cache"
+          n=$(find "$DEPS_LIB" -mindepth 2 -maxdepth 2 -name DESCRIPTION | wc -l | tr -d ' ')
+          echo "packages=${n}" >> "$GITHUB_OUTPUT"
+          echo "::notice::the install was stopped with ${n} package(s) built; they are saved, and the next run starts from them."
+
+      - name: Save the dependencies built so far
+        if: cancelled() && steps.deps-partial.outputs.packages > 0
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.deps-lib.outputs.path }}
+          key: r-actions-deps-${{ matrix.container }}-${{ steps.deps-lib.outputs.r }}-${{ hashFiles('DESCRIPTION') }}-${{ steps.deps-lib.outputs.week }}-${{ steps.deps-lib.outputs.rev }}-partial-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Apply caller environment
         if: inputs.env != ''
