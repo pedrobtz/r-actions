@@ -34,7 +34,8 @@ case "$*" in
   "api users/o/repos"*) cat "$WORK/repos.json" ;;
   "api repos/o/a/"*) cat "$WORK/runs.json" ;;
   "api repos/o/gone/"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
-  "issue list"*) cat "$WORK/issues.json" ;;
+  "api repos/o/home/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100") cat "$WORK/issues.json" ;;
+  "issue list"*) echo "[]" ;;   # what it answers for an app's issues
   "issue "*) ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -61,10 +62,10 @@ check "nothing counted is a failure, not an empty report" '[ "$(count o/gone)" !
 
 issue() {   # issue ISSUES-JSON: the gh call that writes it
   printf '%s' "$1" > "$work/issues.json"; : > "$work/calls"
-  ( cd "$work"; env PATH="$work/bin:$PATH" WORK="$work" TITLE="CI runner minutes" bash "$work/issue.sh" > "$work/log" 2>&1 )
+  ( cd "$work"; env PATH="$work/bin:$PATH" WORK="$work" GH_REPO=o/home TITLE="CI runner minutes" bash "$work/issue.sh" > "$work/log" 2>&1 )
   tail -1 "$work/calls"
 }
 check "the first report opens an issue" '[[ "$(issue "[]")" == "issue create --title CI runner minutes"* ]]'
 check "the next one updates it" \
-  '[[ "$(issue "[{\"number\":9,\"title\":\"CI runner minutes today\"},{\"number\":4,\"title\":\"CI runner minutes\"}]")" == "issue edit 4 "* ]]'
+  '[[ "$(issue "[{\"number\":9,\"title\":\"CI runner minutes today\"},{\"number\":2,\"title\":\"CI runner minutes\",\"pull_request\":{}},{\"number\":4,\"title\":\"CI runner minutes\"}]")" == "issue edit 4 "* ]]'
 exit $failed
