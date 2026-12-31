@@ -104,9 +104,10 @@ on:
           everything afresh and save the result, so they still check against
           today's CRAN and refresh what pull requests restore.
 
-          The images get no binaries that fit: clang23 built all 75 of
-          decimal's dependencies from source, arrow alone in 20 minutes, on
-          every push (r-actions#179). The cache holds a library of its own,
+          What r-hub has no R-devel binary of is built from source, and once
+          that was everything: clang23 built all 75 of decimal's
+          dependencies, arrow alone in 20 minutes, on every push
+          (r-actions#179). The cache holds a library of its own,
           put first on the library path, never the image's.
         type: boolean
         required: false
@@ -1292,6 +1293,52 @@ jobs:
           $(R CMD config CC) $(R CMD config CFLAGS) -dM -E /tmp/probe.c \
             | grep -E '__STDC_VERSION__|__clang_major__|^#define __GNUC__' || true
 
+      # Before anything is installed, pre-install included. r-hub builds
+      # R-devel binaries of the common packages, and P3M builds none for Linux.
+      # Its Ubuntu images are meant to list that repository, but add it only
+      # when `uname -p` says x86_64. Ubuntu 26.04's says `unknown`, so since
+      # they moved to it (19 October 2026) they come without it. Measured: zucbor installed 47
+      # packages with 0 built from source before the move and 47 of 47 after;
+      # decimal's clang23 spent 11 minutes on arrow alone and ran out of its 15.
+      # An image that lists the repository is left as it is.
+      - name: Use r-hub's R-devel binaries
+        id: rhub-repo
+        continue-on-error: true
+        shell: Rscript {0}
+        run: |
+          os <- readLines("/etc/os-release")
+          field <- function(key) gsub("\"", "", sub("^[^=]*=", "", grep(paste0("^", key, "="), os, value = TRUE)[1]))
+          platform <- paste(field("ID"), field("VERSION_ID"), sep = "-")
+          # A libc++ image needs binaries built for libc++; its C++ compiler
+          # names it (clang23, clang-asan).
+          cxx <- system2(file.path(R.home("bin"), "R"), c("CMD", "config", "CXX"), stdout = TRUE)
+          libcxx <- any(grepl("-stdlib=libc++", cxx, fixed = TRUE))
+          url <- paste0("https://raw.githubusercontent.com/r-hub/repos/main/", platform, "/",
+                        R.version$major, ".", sub("[.].*", "", R.version$minor), if (libcxx) "/libc++")
+          there <- function(url) tryCatch(
+            suppressWarnings(length(readLines(paste0(url, "/src/contrib/PACKAGES"), n = 1L)) == 1L),
+            error = function(e) FALSE)
+          # arrow's libc++ binary links a library the images lack, and tests
+          # that need arrow then skip (38 of decimal's under clang-asan). It
+          # was the only one of the 271 libc++ binaries that did not load, and
+          # all 297 of the others did (31 December 2026).
+          ready <- !libcxx || system("apt-get update -qq && apt-get install -y -qq liburiparser1") == 0L
+          if (!ready) cat("::warning::could not install liburiparser1: r-hub's arrow will not load.\n")
+          if (any(grepl("r-hub/repos", getOption("repos"), fixed = TRUE))) {
+            cat("The image already uses r-hub's binaries.\n")
+          } else if (!ready) {
+            cat("Leaving r-hub's binaries out: dependencies are built from source.\n")
+          } else if (R.version$arch != "x86_64" || !there(url)) {
+            cat("::notice::no r-hub binaries for this image (", url, "): dependencies are built from source.\n", sep = "")
+          } else {
+            # Where the image's own Dockerfile writes it, so every R in the job
+            # reads it. pak tells libc++ builds apart by the platform name.
+            cat(sprintf("options(repos = c(RHUB = '%s', getOption('repos')))", url),
+                if (libcxx) sprintf("options(pkg.current_platform = 'x86_64-pc-linux-gnu-%s-libc++')", platform),
+                file = file.path(R.home("library"), "base", "R", "Rprofile"), sep = "\n", append = TRUE)
+            cat("Added ", url, "\n", sep = "")
+          }
+
       # A library of the job's own, first on the path, so that what the
       # cache holds is the dependencies alone and never the image's library.
       # The key names the image, the R version, the DESCRIPTION, the week
@@ -2101,6 +2148,52 @@ jobs:
           cat("sizeof(LDOUBLE):", .Machine$sizeof.longdouble, "\n", sep = "")
           if (isTRUE(capabilities("long.double")))
             stop("This image has long double enabled; it is not the nold flavor.")
+
+      # Before anything is installed, pre-install included. r-hub builds
+      # R-devel binaries of the common packages, and P3M builds none for Linux.
+      # Its Ubuntu images are meant to list that repository, but add it only
+      # when `uname -p` says x86_64. Ubuntu 26.04's says `unknown`, so since
+      # they moved to it (19 October 2026) they come without it. Measured: zucbor installed 47
+      # packages with 0 built from source before the move and 47 of 47 after;
+      # decimal's clang23 spent 11 minutes on arrow alone and ran out of its 15.
+      # An image that lists the repository is left as it is.
+      - name: Use r-hub's R-devel binaries
+        id: rhub-repo
+        continue-on-error: true
+        shell: Rscript {0}
+        run: |
+          os <- readLines("/etc/os-release")
+          field <- function(key) gsub("\"", "", sub("^[^=]*=", "", grep(paste0("^", key, "="), os, value = TRUE)[1]))
+          platform <- paste(field("ID"), field("VERSION_ID"), sep = "-")
+          # A libc++ image needs binaries built for libc++; its C++ compiler
+          # names it (clang23, clang-asan).
+          cxx <- system2(file.path(R.home("bin"), "R"), c("CMD", "config", "CXX"), stdout = TRUE)
+          libcxx <- any(grepl("-stdlib=libc++", cxx, fixed = TRUE))
+          url <- paste0("https://raw.githubusercontent.com/r-hub/repos/main/", platform, "/",
+                        R.version$major, ".", sub("[.].*", "", R.version$minor), if (libcxx) "/libc++")
+          there <- function(url) tryCatch(
+            suppressWarnings(length(readLines(paste0(url, "/src/contrib/PACKAGES"), n = 1L)) == 1L),
+            error = function(e) FALSE)
+          # arrow's libc++ binary links a library the images lack, and tests
+          # that need arrow then skip (38 of decimal's under clang-asan). It
+          # was the only one of the 271 libc++ binaries that did not load, and
+          # all 297 of the others did (31 December 2026).
+          ready <- !libcxx || system("apt-get update -qq && apt-get install -y -qq liburiparser1") == 0L
+          if (!ready) cat("::warning::could not install liburiparser1: r-hub's arrow will not load.\n")
+          if (any(grepl("r-hub/repos", getOption("repos"), fixed = TRUE))) {
+            cat("The image already uses r-hub's binaries.\n")
+          } else if (!ready) {
+            cat("Leaving r-hub's binaries out: dependencies are built from source.\n")
+          } else if (R.version$arch != "x86_64" || !there(url)) {
+            cat("::notice::no r-hub binaries for this image (", url, "): dependencies are built from source.\n", sep = "")
+          } else {
+            # Where the image's own Dockerfile writes it, so every R in the job
+            # reads it. pak tells libc++ builds apart by the platform name.
+            cat(sprintf("options(repos = c(RHUB = '%s', getOption('repos')))", url),
+                if (libcxx) sprintf("options(pkg.current_platform = 'x86_64-pc-linux-gnu-%s-libc++')", platform),
+                file = file.path(R.home("library"), "base", "R", "Rprofile"), sep = "\n", append = TRUE)
+            cat("Added ", url, "\n", sep = "")
+          }
 
       - name: Run the caller's pre-install command
         id: pre-install
