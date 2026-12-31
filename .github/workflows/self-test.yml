@@ -615,6 +615,24 @@ jobs:
           /tmp/pak-retry/bin/pip install --quiet pyyaml
           PATH="/tmp/pak-retry/bin:$PATH" bash tests/check-pak-retry.sh
 
+  rhub-repo:
+    name: container jobs use r-hub's R-devel binaries
+    # r-hub's Ubuntu 26.04 images do not list their own binary repository, so
+    # every dependency was built from source from 19 October 2026 on.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+        with:
+          r-version: release
+      - name: Run the step on fake images
+        run: |
+          python3 -m venv /tmp/rhub-repo
+          /tmp/rhub-repo/bin/pip install --quiet pyyaml
+          PATH="/tmp/rhub-repo/bin:$PATH" bash tests/check-rhub-repo.sh
+
   mirror:
     name: every job takes packages from P3M first
     # threadcheck took them from cloud.r-project.org, went on when two answered

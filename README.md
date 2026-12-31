@@ -256,6 +256,13 @@ Where a job looks for binaries decides whether it needs help:
 r-hub's repositories follow CRAN closely. A version they have not built yet, or
 a package they do not carry, is built from source there too.
 
+r-hub's Ubuntu images stopped listing that repository when they moved to Ubuntu
+26.04 on 19 October 2026, and every dependency was built from source: 47 of 47
+for zucbor, which had built none the week before. The jobs above now add the
+repository themselves when the image does not list it, before `pre-install`
+runs. An image that lists it, or that r-hub has no binaries for, is left as it
+is.
+
 `pre-install` is a shell command run just before each of those jobs
 installs the package's dependencies, so a caller can put in a binary first.
 pak keeps an installed package that satisfies `DESCRIPTION` (`upgrade =
@@ -2777,7 +2784,8 @@ The R-hub container legs (`r-cmd-check.yml`'s `containers`, `nosuggests` and
 `nold`, `sanitizers.yml`'s `asan`, `analyzers.yml`) install their
 dependencies from P3M's source repository
 (`https://packagemanager.posit.co/cran/latest`) in place of the image's CRAN
-mirror, and retry an install that failed on a download, up to three times,
+mirror, after r-hub's own R-devel binaries where there are any (P3M has none for
+R-devel on Linux), and retry an install that failed on a download, up to three times,
 the last from the image's own CRAN. A compile error is not retried.
 `threadcheck.yml` and the default of `arch.yml`'s dependency command do the
 same. `threadcheck.yml` fails when a download still fails on the last attempt,

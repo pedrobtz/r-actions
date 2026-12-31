@@ -1260,6 +1260,44 @@ jobs:
         with:
           persist-credentials: false
 
+      # Before anything is installed, pre-install included. r-hub builds
+      # R-devel binaries of the common packages, and P3M builds none for Linux.
+      # Its Ubuntu images are meant to list that repository, but add it only
+      # when `uname -p` says x86_64, and since they moved to Ubuntu 26.04 (19
+      # October 2026) they come without it. Measured: zucbor installed 47
+      # packages with 0 built from source before the move and 47 of 47 after;
+      # decimal's clang23 spent 11 minutes on arrow alone and ran out of its 15.
+      # An image that lists the repository is left as it is.
+      - name: Use r-hub's R-devel binaries
+        id: rhub-repo
+        continue-on-error: true
+        shell: Rscript {0}
+        run: |
+          os <- readLines("/etc/os-release")
+          field <- function(key) gsub("\"", "", sub("^[^=]*=", "", grep(paste0("^", key, "="), os, value = TRUE)[1]))
+          platform <- paste(field("ID"), field("VERSION_ID"), sep = "-")
+          # A libc++ image needs binaries built for libc++; its C++ compiler
+          # names it (clang23, clang-asan).
+          cxx <- system2(file.path(R.home("bin"), "R"), c("CMD", "config", "CXX"), stdout = TRUE)
+          libcxx <- any(grepl("-stdlib=libc++", cxx, fixed = TRUE))
+          url <- paste0("https://raw.githubusercontent.com/r-hub/repos/main/", platform, "/",
+                        R.version$major, ".", sub("[.].*", "", R.version$minor), if (libcxx) "/libc++")
+          there <- function(url) tryCatch(
+            suppressWarnings(length(readLines(paste0(url, "/src/contrib/PACKAGES"), n = 1L)) == 1L),
+            error = function(e) FALSE)
+          if (any(grepl("r-hub/repos", getOption("repos"), fixed = TRUE))) {
+            cat("The image already uses r-hub's binaries.\n")
+          } else if (R.version$arch != "x86_64" || !there(url)) {
+            cat("::notice::no r-hub binaries for this image (", url, "): dependencies are built from source.\n", sep = "")
+          } else {
+            # Where the image's own Dockerfile writes it, so every R in the job
+            # reads it. pak tells libc++ builds apart by the platform name.
+            cat(sprintf("options(repos = c(RHUB = '%s', getOption('repos')))", url),
+                if (libcxx) sprintf("options(pkg.current_platform = 'x86_64-pc-linux-gnu-%s-libc++')", platform),
+                file = file.path(R.home("library"), "base", "R", "Rprofile"), sep = "\n", append = TRUE)
+            cat("Added ", url, "\n", sep = "")
+          }
+
       # A library of the job's own, first on the path; see container-cache.
       - name: Prepare the dependency library
         id: deps-lib
