@@ -24,6 +24,18 @@ cat > "$work/bin/gh" <<'STUB'
 # `gh api repos/o/r`: whether the repository is private, from $API_PRIVATE.
 set -f
 case "$2" in
+  # The settle lookup: this caller's completed pull-request runs, newest
+  # first, from $RUNS (a JSON array); `deny` fails.
+  *event=pull_request*)
+    [ "${RUNS:-}" = deny ] && exit 1
+    printf '{"workflow_runs":%s}\n' "${RUNS:-[]}"; exit 0 ;;
+  # The push's own changes (before...after) under full-ci, from $PUSHED;
+  # `deny` fails. Unset, a push event's compare below answers.
+  */compare/c...d)
+    if [ -n "${PUSHED:-}" ]; then
+      [ "$PUSHED" = deny ] && exit 1
+      printf '%s\n' $PUSHED; exit 0
+    fi ;;
   */actions/workflows/*)
     [ "${LAST:-}" = deny ] && exit 1
     printf '%s\n' "${LAST:-}"; exit 0 ;;
@@ -36,6 +48,11 @@ STUB
 # The anonymous fallback: $ANON is the last run's head commit, empty for none.
 cat > "$work/bin/curl" <<'STUB'
 #!/usr/bin/env bash
+case "$*" in
+  *event=pull_request*)
+    [ "${ANON_RUNS:-fail}" = fail ] && exit 22
+    printf '{"workflow_runs":%s}\n' "$ANON_RUNS"; exit 0 ;;
+esac
 [ "${ANON:-}" = fail ] && exit 22
 printf '{"workflow_runs":[{"head_sha":"%s"}]}\n' "${ANON:-}"
 STUB
@@ -58,8 +75,12 @@ case_() {
     FILE_RULES="${9:-true}" R_ACTIONS_SKIP_R_ONLY="${10:-}" \
     PR_BASE=a PR_HEAD=b BEFORE=c AFTER=d FORCED=false HEAD_SHA=abc123 BRANCH=main \
     PRIVATE="${PRIVATE-false}" PRIVATE_CI="${PRIVATE_CI:-}" \
+    ACTION="${ACTION:-}" HEAD_REF=topic HEAD_REPO=o/r RUN_ID=99 \
+    R_ACTIONS_QUICK_RUNNERS="${QR:-}" R_ACTIONS_QUICK_CONTAINERS="${QC:-}" \
     bash "$work/gate.sh" >/dev/null 2>&1
-  local got; got=$(tr '\n' ' ' <"$out" | sed 's/ $//')
+  # The settle cases name their own outputs in $KEYS; the rest compare the
+  # first three.
+  local got; got=$(grep -E "^(${KEYS:-docs-only|scope|profile})=" "$out" | tr '\n' ' ' | sed 's/ $//')
   if [ "$got" = "$want" ]; then echo "ok   $name"
   else echo "FAIL $name: got [$got], want [$want]"; failed=1; fi
 }
@@ -144,5 +165,48 @@ PRIVATE=true PRIVATE_CI=full case_ "private, variable full: as public" "docs-onl
 PRIVATE= API_PRIVATE=true case_ "event silent, API private: quick"  "$Q" schedule null rchk auto "$C"
 PRIVATE= API_PRIVATE=false case_ "event silent, API public: runs"   "$F" schedule null rchk auto "$C"
 PRIVATE= API_PRIVATE=deny case_ "event silent, API fails: runs"     "$F" schedule null rchk auto "$C"
+
+# The settle timer: a further push (synchronize) to a pull request whose code
+# changed settles, unless the caller's last completed run on the pull request
+# failed. Cancelled runs say nothing; any lookup that fails settles.
+# `followup-runners` lists the legs that run at once.
+K="settle|followup-runners"
+S0="settle=false followup-runners=[]" S1="settle=true followup-runners=[]"
+ok='{"id":1,"conclusion":"success","head_repository":{"full_name":"o/r"}}'
+red='{"id":1,"conclusion":"failure","head_repository":{"full_name":"o/r"}}'
+gone='{"id":2,"conclusion":"cancelled","head_repository":{"full_name":"o/r"}}'
+fork='{"id":3,"conclusion":"failure","head_repository":{"full_name":"x/r"}}'
+self='{"id":99,"conclusion":"failure","head_repository":{"full_name":"o/r"}}'
+KEYS=$K ACTION=synchronize case_ "settle: a push, no earlier run"       "$S1" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[$ok]" case_ "settle: after a green run"   "$S1" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[$red]" case_ "sticky red: after a red run" "$S0" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[${red/failure/timed_out}]" case_ "sticky red: after a timeout" "$S0" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[$gone,$red]" case_ "sticky red: a cancelled run says nothing" "$S0" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[$gone,$ok]" case_ "settle: cancelled, then green"  "$S1" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[$fork,$ok]" case_ "settle: a fork's branch says nothing" "$S1" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[$self,$ok]" case_ "settle: this run says nothing"  "$S1" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS=deny case_ "settle: both lookups fail"          "$S1" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS=deny ANON_RUNS="[$red]" case_ "sticky red: token denied, anon" "$S0" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize RUNS="[$red]" case_ "settle: odd workflow_ref, no lookup" "$S1" pull_request '[]' sanitizers auto "$C" "weird"
+KEYS=$K ACTION=opened case_ "no settle: a pull request's first run"    "$S0" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=reopened case_ "no settle: reopened"                     "$S0" pull_request '[]' sanitizers auto "$C"
+KEYS=$K ACTION=labeled case_ "no settle: a label change"                "$S0" pull_request '["full-ci"]' sanitizers auto "$C"
+KEYS=$K case_ "no settle: schedule"                                      "$S0" schedule null sanitizers auto "$C"
+KEYS=$K case_ "no settle: dispatch"                                      "$S0" workflow_dispatch null sanitizers auto "$C"
+KEYS=$K ACTION=synchronize case_ "no settle: a documentation push"       "$S0" pull_request '[]' sanitizers auto "README.md"
+KEYS=$K ACTION=synchronize case_ "no settle: ci:minimal"                 "$S0" pull_request '["ci:minimal"]' r-cmd-check auto "$C"
+KEYS=$K ACTION=synchronize case_ "no settle: skip-ci:<name>"             "$S0" pull_request '["skip-ci:sanitizers"]' sanitizers auto "$C"
+KEYS=$K ACTION=synchronize PRIVATE=true case_ "no settle: private, one quick check" "$S0" pull_request '[]' r-cmd-check auto "$C"
+QR='[{"os": "ubuntu-latest", "r": "release"}]' QC='["clang23"]'
+Q1='settle=true followup-runners=["ubuntu-latest/release","clang23"]'
+KEYS=$K ACTION=synchronize QR=$QR QC=$QC case_ "follow-up: the quick legs"   "$Q1" pull_request '[]' r-cmd-check auto "$R"
+KEYS=$K ACTION=synchronize QR=$QR QC=$QC RUNS="[$red]" case_ "follow-up: none after red" "$S0" pull_request '[]' r-cmd-check auto "$R"
+KEYS=$K ACTION=synchronize QR=$QR QC=$QC PUSHED="R/x.R" case_ "follow-up, full-ci: + Windows" \
+  'settle=true followup-runners=["ubuntu-latest/release","clang23","windows-latest/release"]' pull_request '["full-ci"]' r-cmd-check auto "$R"
+KEYS=$K ACTION=synchronize QR=$QR QC=$QC PUSHED="R/x.R src/a.c" case_ "follow-up, full-ci, src/: + macOS" \
+  'settle=true followup-runners=["ubuntu-latest/release","clang23","windows-latest/release","macos-latest/release"]' pull_request '["full-ci"]' r-cmd-check auto "$R"
+KEYS=$K ACTION=synchronize QR=$QR QC=$QC PUSHED=deny case_ "follow-up, full-ci, no compare: + macOS" \
+  'settle=true followup-runners=["ubuntu-latest/release","clang23","windows-latest/release","macos-latest/release"]' pull_request '["full-ci"]' r-cmd-check auto "$R"
+KEYS=$K ACTION=synchronize QR='not json' case_ "follow-up: an unreadable matrix lists none" "$S1" pull_request '[]' r-cmd-check auto "$R"
 
 exit "$failed"

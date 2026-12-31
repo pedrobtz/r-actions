@@ -93,6 +93,19 @@ on:
         type: string
         required: false
         default: ""
+      settle-environment:
+        description: >
+          The environment a pull request's further pushes wait in before the
+          jobs here start. Give it a wait timer (scripts/setup-tier-gate.sh
+          creates it with 20 minutes) and a push that a later one supersedes
+          within the timer is cancelled before it takes a runner. A pull
+          request's first run, a reopen, a label change, the push after a red
+          run, a schedule and a dispatch never wait. An environment without a
+          timer waits for nothing; "" turns the wait off. See "The settle
+          timer and the tier gate" in the README.
+        type: string
+        required: false
+        default: ci-settle
 
 name: lto
 
@@ -135,6 +148,8 @@ jobs:
       docs-only: ${{ steps.classify.outputs.docs-only }}
       scope: ${{ steps.classify.outputs.scope }}
       profile: ${{ steps.classify.outputs.profile }}
+      settle: ${{ steps.classify.outputs.settle }}
+      followup-runners: ${{ steps.classify.outputs.followup-runners }}
     steps:
       - name: Classify the changed files and the labels
         id: classify
@@ -155,10 +170,15 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           PRIVATE: ${{ github.event.repository.private }}
           PRIVATE_CI: ${{ vars.R_ACTIONS_PRIVATE_CI }}
+          ACTION: ${{ github.event.action }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          RUN_ID: ${{ github.run_id }}
           # R_ACTIONS_WORKFLOW (the name in `skip-ci:<name>`) and
           # R_ACTIONS_PROFILE (the `profile` input, where there is one) come
           # from the workflow-level `env`, so that this job stays identical
-          # in every workflow that carries it.
+          # in every workflow that carries it. So do R_ACTIONS_QUICK_RUNNERS
+          # and R_ACTIONS_QUICK_CONTAINERS, which r-cmd-check alone sets.
         run: |
           # Anything short of a complete list of changed files, every one of
           # them documentation or package metadata, leaves this false and
@@ -174,7 +194,8 @@ jobs:
           # (R_ACTIONS_SKIP_R_ONLY, from its `skip-r-only` input); to every
           # other workflow the same change is `code`.
           docs_only=false scope=code profile=full
-          private=false
+          private=false is_pr=false labels=""
+          settle=false followup='[]'
           # On the way out, so that it sees whatever the rules below decided:
           # a run they skip stays skipped, and one they leave as `code` comes
           # down to the one quick R CMD check of a metadata change.
@@ -187,13 +208,69 @@ jobs:
                   | tee -a "$GITHUB_STEP_SUMMARY"
               fi
             fi
-            { echo "docs-only=$docs_only"; echo "scope=$scope"; echo "profile=$profile"; } >> "$GITHUB_OUTPUT"
+            if [ "$EVENT" = pull_request ] && [ "${ACTION:-}" = synchronize ] \
+               && [ "$scope" = code ] && [ "$docs_only" = false ]; then
+              decide_settle || settle=true
+            fi
+            { echo "docs-only=$docs_only"; echo "scope=$scope"; echo "profile=$profile"
+              echo "settle=$settle"; echo "followup-runners=$followup"; } >> "$GITHUB_OUTPUT"
+          }
+
+          # The settle timer. A further push to a pull request whose code
+          # changed waits in the caller's settle environment before its heavy
+          # jobs start, so that a push which a later one supersedes inside
+          # the wait costs no runner at all: the concurrency group cancels it
+          # while it waits. Before it, every push ran the whole quick set to
+          # its end or its cancellation, the wide gctorture step and the
+          # sanitizers included, and a pull request is pushed many times
+          # before it is ready. Only `synchronize` settles; the first run
+          # of a pull request, a reopen, a label change, a schedule and a
+          # dispatch never wait. Neither does the push after a red run
+          # ("sticky red"): whoever is fixing it wants every answer now.
+          # shellcheck disable=SC2016 # $b, $run and $repo are jq's
+          decide_settle() {
+            local wf="" q prev pushed
+            settle=true
+            case "$WORKFLOW_REF" in
+              "$REPO"/.github/workflows/*@*)
+                wf=${WORKFLOW_REF#"$REPO"/.github/workflows/}; wf=${wf%%@*} ;;
+            esac
+            # The last completed run of this caller on this pull request's
+            # branch, cancelled ones left out: a run cancelled while it
+            # waited says nothing. Any lookup that fails settles.
+            prev=""
+            if [ -n "$wf" ] && [ -n "${HEAD_REF:-}" ]; then
+              q="repos/$REPO/actions/workflows/$wf/runs?event=pull_request&status=completed&per_page=30&branch=$(jq -rn --arg b "$HEAD_REF" '$b|@uri')"
+              sel='[.workflow_runs[]? | select((.id | tostring) != $run and .conclusion != "cancelled" and .conclusion != "skipped" and ($repo == "" or .head_repository.full_name == $repo))][0].conclusion // empty'
+              prev=$({ gh api "$q" 2>/dev/null || curl -fsS "https://api.github.com/$q" 2>/dev/null; } |
+                       jq -r --arg run "${RUN_ID:-}" --arg repo "${HEAD_REPO:-}" "$sel" 2>/dev/null) || prev=""
+            fi
+            case "$prev" in
+              failure|timed_out|startup_failure)
+                settle=false
+                echo "The last run of this workflow on the pull request ended \`$prev\`: nothing waits this time (sticky red)." \
+                  | tee -a "$GITHUB_STEP_SUMMARY"
+                return 0 ;;
+            esac
+            # The legs that run at once: the quick profile's, and under
+            # `full-ci` Windows R-release too, and macOS R-release when the
+            # push changed src/ or its changes cannot be listed.
+            followup=$(jq -cn --argjson r "${R_ACTIONS_QUICK_RUNNERS:-[]}" --argjson c "${R_ACTIONS_QUICK_CONTAINERS:-[]}" \
+                         '[$r[] | "\(.os)/\(.r)"] + $c' 2>/dev/null) || followup='[]'
+            if has_label full-ci; then
+              followup=$(jq -c '. + ["windows-latest/release"]' <<<"$followup")
+              if ! pushed=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER" \
+                              --jq '(.files // [])[] | .filename, (.previous_filename // empty)' 2>/dev/null) \
+                 || grep -q '^src/' <<<"$pushed"; then
+                followup=$(jq -c '. + ["macos-latest/release"]' <<<"$followup")
+              fi
+            fi
+            echo "Settle: the heavy jobs wait in the settle environment; at once: $followup" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
           }
           trap finish EXIT
 
-          is_pr=false
           case "$EVENT" in pull_request|pull_request_target) is_pr=true ;; esac
-          labels=""
           if [ "$is_pr" = true ]; then
             labels=$(jq -r '.[]?' <<<"$LABELS" 2>/dev/null || true)
           fi
@@ -398,6 +475,11 @@ jobs:
   lto:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
+    # The settle timer: see the `settle-environment` input. No deployment
+    # is recorded, and a job waiting on the timer holds no runner.
+    environment:
+      name: ${{ needs.changes.outputs.settle == 'true' && inputs.settle-environment || '' }}
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: ${{ startsWith(github.event_name, 'pull_request') && inputs.pr-timeout-minutes > 0 && inputs.pr-timeout-minutes < inputs.timeout-minutes && inputs.pr-timeout-minutes || inputs.timeout-minutes }}
     env:
@@ -509,3 +591,30 @@ jobs:
           fi
 
           echo "No warnings outside the allow-list."
+
+  # One check for the whole workflow, the one a ruleset requires: it passes
+  # when every job here passed or was skipped, and fails on anything else, a
+  # cancellation included. `always()`, so that it is never skipped itself: a
+  # skipped required check counts as passed, and a run cancelled while it
+  # waited would pass with it. tests/lint-workflows.py keeps `needs` complete.
+  # See "The settle timer and the tier gate" in the README.
+  tier-gate:
+    name: tier gate
+    needs: [changes, lto]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Pass only if every job passed or was skipped
+        id: tier-gate
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -eu
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          bad=$(jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key) (\(.value.result))"] | join(", ")' <<<"$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "::error title=tier gate::Not passed: $bad"
+            exit 1
+          fi
+          echo "Every job passed or was skipped."
