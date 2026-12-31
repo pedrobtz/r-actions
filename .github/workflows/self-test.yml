@@ -299,6 +299,21 @@ jobs:
           /tmp/cran-accepted/bin/pip install --quiet pyyaml
           PATH="/tmp/cran-accepted/bin:$PATH" bash tests/check-cran-accepted.sh
 
+  cran-profiles:
+    name: each container compiles with its CRAN flavor's flags
+    # A wrong profile leaves its leg green while it checks with flags CRAN
+    # does not use: zuproto 0.1.0 reached CRAN with a warning no leg saw.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the cran-flags step for each image and ask make for the result
+        run: |
+          python3 -m venv /tmp/cran-profiles
+          /tmp/cran-profiles/bin/pip install --quiet pyyaml
+          PATH="/tmp/cran-profiles/bin:$PATH" bash tests/check-cran-profiles.sh
+
   vendor:
     name: vendor guard asks for the manifest exactly when it should
     # Wrong in one direction, a legitimate patch edit goes red and people

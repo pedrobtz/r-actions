@@ -95,72 +95,55 @@ the compilers CRAN actually uses; a row pinning R-devel to the runner's own
 GCC matches no CRAN flavor. Add it back if you want a plain R-devel leg as
 insurance against a stale container image.
 
-**The containers are overridden to compile the way CRAN does**, because out
-of the box they do not. Measured on the images themselves:
+**Each container compiles the way its CRAN flavor does.** No image ships
+CRAN's flags: `ubuntu-gcc16` and `ubuntu-clang` compile at `-g -O2` with no
+`-Wall`, and `clang23` and `gcc16` carry clang-style `-O3` lines of their own.
+zuproto 0.1.0 passed every leg and then drew a significant `-Warray-bounds`
+warning on CRAN's `r-devel-linux-x86_64-fedora-gcc`, a `-Wall` warning no leg
+compiled with. So `container-makevars` defaults to `cran`: a profile per image
+that sets its flavor's CPPFLAGS, compiler standard and every per-standard
+flags variable with `=`, so nothing of the image's own leaks through.
 
-| | `CC` | `CFLAGS` | C++ stdlib |
+| image | CRAN flavor | compiler | flags, from the profile |
 |---|---|---|---|
-| CRAN debian-clang | `clang-23 -std=gnu23` | `-g -O3 -Wall -pedantic` | libstdc++ |
-| CRAN debian-gcc | `gcc-16` | `-g -O2 -Wall -Wstrict-prototypes -pedantic` | libstdc++ |
-| `clang23` | `clang-23` | `-O3 -Wall -pedantic` | **libc++** |
-| `ubuntu-clang` | `clang-23` | **`-g -O2`** | libstdc++ |
-| `ubuntu-gcc16` | `gcc-16 -std=gnu2x` | `-g -O2` | — |
+| `clang23` | fedora-clang | clang 23, libc++ | `-std=gnu23`, `-std=gnu++20`, `-O3 -Wall -pedantic`, FORTIFY=3, `-frtti`, CRAN's `-Wno-…` |
+| `ubuntu-clang` | debian-clang | clang 23, libstdc++ | `-std=gnu23`, `-g -O3 -Wall -pedantic`, FORTIFY=3 |
+| `ubuntu-gcc16` | debian-gcc | GCC **16.0.1 pre-release** | `-g -O2 -Wall -Wstrict-prototypes -pedantic -mtune=sandybridge`, FORTIFY=3 |
+| `gcc16` (opt-in) | fedora-gcc | GCC 16.2.1, CRAN's own build | the published flags, hardening and `-Werror=` included, `-mtune=znver5` |
 
-No single image is CRAN's debian-clang. `clang23` has the right compiler
-major and CRAN's exact C flags but builds C++ against libc++; `ubuntu-clang`
-has the right C++ standard library and is the image r-hub badges as that
-flavor, but builds at `-O2` rather than CRAN's `-O3` and ships no `-Wall` or
-`-pedantic`. The default runs both, because they fail differently.
+Sources, read 2026-11-30: the Fedora flavors publish their configuration
+(<https://www.stats.ox.ac.uk/pub/bdr/Rconfig/>); the Debian ones publish none,
+so their flags are taken from the compile lines in their install logs, C from
+jsonlite's and C++ from Rcpp's. Compiled in each image, a probe package's
+compile lines match those flavors' flag for flag, `-mtune` aside.
 
-`-pedantic` matters more than it looks: it, not `-Wall`, is what enables
-several of the diagnostics only CRAN reports. Unoverridden, `ubuntu-clang`
-gave a package a clean bill of health on sources CRAN had already rejected
-with four `-Wkeyword-macro` warnings. And clang 23 itself still defaults to
-`__STDC_VERSION__ 201710L` — CRAN's `-std=gnu23` is an explicit choice, so
-forcing it is necessary rather than redundant.
+**`-mtune` names CRAN's CPU, not the runner's.** CRAN passes `-mtune=native`
+on its GCC flavors, which on a runner would tune for whatever CPU GitHub
+assigned. Tuning changes the cost models, so inlining and with it warnings such
+as `-Warray-bounds`, and never the instruction set, so the profiles name the
+machines CRAN reports: `znver5` for fedora-gcc's AMD EPYC 9455, `sandybridge`
+for debian-gcc's Xeon E5-2690. When CRAN changes hardware, these change.
 
-`-Wall` is the other half. `ubuntu-gcc16` and `ubuntu-clang` ship without it,
-and every CRAN Linux flavor has it. GCC's `-Warray-bounds` is a `-Wall`
-warning that depends on the optimiser's inlining, so a newer GCC can raise it
-on code an older one compiled clean. zuproto 0.1.0 passed every container leg and
-then drew a significant `-Warray-bounds` warning on CRAN's
-`r-devel-linux-x86_64-fedora-gcc` (GCC 16.2.1), which reproduced with `-Wall`
-and vanished without it.
+**Every language standard gets its flags.** R picks the variable by the
+standard a package asks for: `CFLAGS` for default C, `C17FLAGS` under
+`USE_C17`, `CXXFLAGS` for default C++, `CXX17FLAGS` under `CXX_STD = CXX17`.
+Measured with a probe package per standard, the old `CFLAGS`-only default left
+`-Wall` off five of six. A flavor's unpublished standards take its nearest:
+`C23FLAGS` as `CFLAGS`, older C as `C17FLAGS` (without `-Wstrict-prototypes`,
+which CRAN's `C17FLAGS` omit), every C++ standard as `CXXFLAGS`. `clang23`'s
+`CXX` drops R's `-std=gnu++20`, and clang 23 defaults to C++17, so its profile
+restores it; `CXX_STD = CXX17` still gets `-std=gnu++17`.
 
-`-Wstrict-prototypes` is on both CRAN GCC flavors and on Windows. Under
-`-std=gnu23` an empty `()` already declares a prototype, but GCC 16 still warns
-on an old-style (K&R) definition, which vendored C can carry.
+**What still differs.** `ubuntu-gcc16` is a GCC 16.0.1 snapshot where CRAN runs
+Debian's 16.2.0, and Ubuntu's GCC enables hardening by default
+(`-fstack-protector-strong` and friends) that Debian's does not; `gcc16` is the
+leg with a CRAN-exact compiler. `clang23` is Ubuntu, not Fedora. And
+`CPPFLAGS` keeps each image's own include path.
 
-`container-makevars` closes it, appending to a user Makevars that R reads
-after its own `Makeconf`:
-
-```make
-CC         += -std=gnu23
-CFLAGS     += -Wall -pedantic -Wstrict-prototypes
-C23FLAGS   += -Wall -pedantic -Wstrict-prototypes
-C17FLAGS   += -Wall -pedantic
-C99FLAGS   += -Wall -pedantic
-C90FLAGS   += -Wall -pedantic
-CXXFLAGS   += -Wall -pedantic
-CXX17FLAGS += -Wall -pedantic
-CXX20FLAGS += -Wall -pedantic
-CXX23FLAGS += -Wall -pedantic
-CXX26FLAGS += -Wall -pedantic
-```
-
-**One line per language standard**, because R picks the flags variable by
-the standard a package asks for: `CFLAGS` for default C, `C17FLAGS` under
-`USE_C17`, `CXXFLAGS` for default C++, `CXX17FLAGS` under `CXX_STD = CXX17`,
-and so on. Measured in `ubuntu-gcc16` and `ubuntu-clang` with one probe package
-per standard: with the `CFLAGS` line alone, `-Wall` reached default C and none
-of `USE_C17`, `USE_C23`, default C++, `CXX17` or `CXX23`; with these lines, all
-six. `clang23` already sets every one itself, as CRAN does. `-Wstrict-prototypes`
-stays on C, since g++ warns about it, and off the older C standards, as CRAN's
-`C17FLAGS` leave it off.
-
-`+=` rather than `=`, so the image keeps its own compiler and only gains the
-flags — that survives the image bumping clang versions. Set it to `""` to
-take the images exactly as they ship.
+Any other image gets CRAN's warning flags on top of its own (`-std=gnu23`,
+`-Wall -pedantic`, `-Wstrict-prototypes` on current C). Any other value of
+`container-makevars` is appended as given to every image, as before `cran`
+existed; `""` takes the images as they ship.
 
 The lines are **appended to whatever user Makevars the image already uses**,
 never written somewhere new and pointed at with `R_MAKEVARS_USER`. That
@@ -168,9 +151,11 @@ variable *replaces* the user Makevars rather than adding to it, and `clang23`
 configures its entire toolchain there — `COPY Makevars /root/.R` plus
 `ENV R_MAKEVARS_USER=/root/.R/Makevars`, with no `Makeconf` patching at all.
 Repointing it threw that away and fell back to `Makeconf`'s gcc, so a
-container named `clang23` checked with GCC and passed.
+container named `clang23` checked with GCC and passed. The profiles' `=` lines
+come after the image's own, so they win; `CC +=` and `CXX +=` keep the image's
+compiler.
 
-Every container run logs the image's `CC`, `CXX`, flags and resulting
+Every container run logs the image's `CC`, `CXX`, `CPPFLAGS`, flags and resulting
 `__STDC_VERSION__` before checking, so "is this image really the flavor I
 think it is?" is answerable from the log rather than from a debugging round
 trip. That step is how the mismatch above was found.
@@ -180,12 +165,8 @@ Optional inputs:
 ```yaml
     with:
       containers: '["clang23", "ubuntu-clang", "ubuntu-gcc16"]'  # default; '[]' skips
-      container-makevars: |                            # default; "" takes images as-is
-        CC += -std=gnu23
-        CFLAGS += -Wall -pedantic -Wstrict-prototypes
-        ...                                            # (full default above)
-      nosuggests-makevars: |                           # default: fedora-gcc's flags; "" as-is
-        CFLAGS += -Wall -pedantic ...                  # (full default above)
+      container-makevars: cran                         # default: a CRAN profile per image; "" as-is
+      nosuggests-makevars: cran                        # default: fedora-gcc's profile; "" as-is
       runners: |                                       # default
         [{"os": "macos-latest", "r": "release"},
          {"os": "windows-latest", "r": "release"},
@@ -251,21 +232,12 @@ the container images carry no LaTeX and no vignette-compaction tooling. The
 image installs no Suggests and so has no vignette engine to build with.
 
 **`nosuggests` also compiles as CRAN's `r-devel-linux-x86_64-fedora-gcc`
-does.** Its image is Fedora 44 with GCC 16.2.1, that flavor's exact compiler
-(`ubuntu-gcc16` is a GCC 16.0.1 pre-release), but ships `-g -O2` and nothing
-else. `nosuggests-makevars` appends the flavor's published CFLAGS, C17FLAGS
-and CXXFLAGS, less `-mtune=native`, to every per-standard variable (the
-input's description has the full default):
-
-```make
-CFLAGS += -Wall -pedantic -Wstrict-prototypes -Werror=format-security -Werror=implicit-function-declaration -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
-CXXFLAGS += -Wall -pedantic -Wno-ignored-attributes -Wno-parentheses -Werror=format-security -Wp,-D_FORTIFY_SOURCE=3 -fexceptions -fstack-protector-strong -fstack-clash-protection -fcf-protection
-# C23FLAGS as CFLAGS; C17FLAGS as published; CXX17FLAGS ... CXX26FLAGS as CXXFLAGS
-```
-
-On zuproto 0.1.0 the install step was OK in the image as shipped and WARNING
-with these flags, listing exactly the two `-Warray-bounds` lines CRAN's
-fedora-gcc reported. Set it to `""` to take the image as it ships.
+does.** Its image is Fedora 44 with GCC 16.2.1, that flavor's exact compiler,
+shipped with `-g -O2` alone, and `nosuggests-makevars` defaults to the same
+`cran` profile as `gcc16`. On zuproto 0.1.0 the install step was OK in the
+image as shipped and WARNING with the profile, listing exactly the two
+`-Warray-bounds` lines CRAN's fedora-gcc reported. Set it to `""` to take the
+image as it ships.
 
 #### `pre-install` — a heavy Suggests with no R-devel binary
 
