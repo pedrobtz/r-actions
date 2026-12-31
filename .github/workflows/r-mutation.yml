@@ -123,7 +123,7 @@ on:
           was tested with.
         type: string
         required: false
-        default: cace5df3ab6e6499b62b59bd190d2e469e26a665
+        default: 82bea19c9a601c9da35645cb20a5102787a1be0f
       r-version:
         description: The R version to install, as setup-r's `r-version`.
         type: string

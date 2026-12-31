@@ -503,7 +503,7 @@ jobs:
       - name: Install mutator and imputesrcref
         shell: Rscript {0}
         run: |
-          pak::pkg_install("github::PRL-PRG/mutator@cace5df3ab6e6499b62b59bd190d2e469e26a665",
+          pak::pkg_install("github::PRL-PRG/mutator@82bea19c9a601c9da35645cb20a5102787a1be0f",
             dependencies = "hard", upgrade = FALSE)
           pak::pkg_install("github::PRL-PRG/imputesrcref@6fb4435f3393c71da676956d126d2bc8f8e256c0",
             dependencies = FALSE, upgrade = FALSE)
@@ -669,7 +669,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           r-version: release
       - name: Run the step on fake images
