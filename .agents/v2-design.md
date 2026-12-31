@@ -149,7 +149,7 @@ tier. A package's own workflow declares its tier in the generated caller
 | Label | Effect |
 |---|---|
 | (none) | `smoke` |
-| `ci:docs` | nothing gated runs; pkgdown builds the preview if the package has one |
+| `ci:docs` | nothing gated runs; the site is built on main only |
 | `ci:native`, `ci:platforms`, `ci:fuzz` | `smoke` plus that tier; any combination |
 | `full-ci` | the full set |
 | `skip-ci:<workflow>` | that workflow off, whatever else says it should run |

@@ -417,7 +417,11 @@ downloads nothing to do it.
 
 It runs as two jobs. `coverage` runs covr — and so the package's tests, and
 its dependencies — with a read-only token. `badge` holds the write token, runs
-only on `push`, and does nothing but render the SVG and commit it.
+only on those events, and does nothing but render the SVG and commit it.
+
+Coverage describes main, so the [example caller](#coverage) runs it there only,
+weekly and on demand, and never on a pull request. A caller that keeps a
+`pull_request` trigger still works: it measures, and commits no badge.
 
 > **Note:** this workflow commits back to the repository, so the caller must
 > grant `contents: write`. That grant is the ceiling for the whole workflow;
@@ -448,8 +452,8 @@ parallel.
 
 `fail-under: 80` fails the coverage job when the package's coverage (R and
 native together, as covr reports it) is below 80%. The default, 0, never
-fails. Set it a little under the current figure: a change that drops
-coverage then goes red instead of only moving the badge.
+fails. Set it a little under the current figure: a drop in coverage then
+turns the next run on main red instead of only moving the badge.
 
 #### `badge-branch` — where the badge is committed
 
@@ -2374,9 +2378,9 @@ A job that a pull request starts must do one of these:
 - say why it runs anyway, with `# ungated: <reason>` on the line above its
   key.
 
-`pkgdown` and `coverage` workflows are exempt, since a documentation change
-still runs them, and so is a workflow whose `pull_request` trigger lists
-`paths`. A `paths-ignore` list is a finding. With `ungated-jobs: warn`, the
+`pkgdown` and `coverage` workflows are exempt, since a caller that still
+starts them on pull requests runs them on a documentation change too, and so
+is a workflow whose `pull_request` trigger lists `paths`. A `paths-ignore` list is a finding. With `ungated-jobs: warn`, the
 default for now, each finding is an annotation and a line in the job
 summary; `ungated-jobs: fail` fails the job. The default becomes `fail` once
 the portfolio is clean.
@@ -2599,6 +2603,10 @@ It deploys with `force: false` and `clean: false`, so the coverage badge
 from the default branch and from a published release, never from a pull
 request or another branch the caller also builds.
 
+The example runs on main and on releases only, never on a pull request, so a
+broken build shows on main after the merge. Before merging a change to the
+site, build it locally: `Rscript -e 'pkgdown::build_site(preview = FALSE)'`.
+
 Copy [`examples/pkgdown.yml`](examples/pkgdown.yml) into your package as
 `.github/workflows/pkgdown.yaml`:
 
@@ -2606,7 +2614,6 @@ Copy [`examples/pkgdown.yml`](examples/pkgdown.yml) into your package as
 on:
   push:
     branches: [main]
-  pull_request:
   release:
     types: [published]
   workflow_dispatch:
@@ -2615,21 +2622,17 @@ name: pkgdown.yaml
 
 jobs:
   pkgdown:
-    if: >-
-      github.event_name != 'pull_request'
-      || contains(github.event.pull_request.labels.*.name, 'full-ci')
-      || !(contains(github.event.pull_request.labels.*.name, 'ci:minimal')
-        || contains(github.event.pull_request.labels.*.name, 'skip-ci:pkgdown'))
     concurrency:
-      group: pkgdown-${{ github.event_name != 'pull_request' || github.run_id }}
+      group: pkgdown
     permissions:
       contents: write
     uses: pedrobtz/r-actions/.github/workflows/pkgdown.yml@v1
 ```
 
-A documentation-only change still builds the site, so the job does not test
-`ci:docs`; `ci:minimal` and `skip-ci:pkgdown` skip it. Keep the job named
-`pkgdown`: `assurance.yml` exempts that name from the documentation-only gate.
+A caller that keeps a `pull_request` trigger still works: it builds the site
+there without deploying it, on a documentation-only change too. Keep its job
+named `pkgdown`: `assurance.yml` exempts that name from the documentation-only
+gate.
 
 | input | default | |
 |---|---|---|
@@ -2963,16 +2966,17 @@ To stop the waiting, delete the environment, or pass
 A push or pull request that changes documentation only skips every job in
 r-cmd-check, sanitizers, valgrind, lto, gctorture, rchk, analyzers,
 cran-special, arch, fuzz and alloc-failure. Each shows as *skipped*, which
-GitHub counts as passing for a required check. coverage, vendor and
-vendor-upstream run regardless, and so does the caller's own pkgdown workflow.
+GitHub counts as passing for a required check. The ungated workflows run
+whenever their caller starts them, vendor among them. coverage and pkgdown are
+ungated too, but the examples start neither on a pull request; a push to main
+deploys the site, documentation-only or not.
 
 A change to `DESCRIPTION`, `README.Rmd` or `README.qmd`, alongside nothing but
 documentation, is package metadata rather than code: a version bump, a new
 URL, a reworded Description. It runs r-cmd-check's `quick-runners` legs — one
 Ubuntu R-release check by default, whatever `profile` says — and skips the
-containers, `nosuggests`, `nold` and every other gated workflow. With the
-caller's pkgdown workflow, that is one R CMD check and one site build. Any
-other file in the same change runs everything as usual.
+containers, `nosuggests`, `nold` and every other gated workflow. Any other
+file in the same change runs everything as usual.
 
 Documentation means, and only means:
 
@@ -3117,9 +3121,10 @@ scripts/setup-pr-ci.sh OWNER/REPO --off --apply     # back to the default
 The callers need `labeled` in their `pull_request` types, as the examples have.
 The variable reaches the gated workflows, `coverage.yml` and a package's own
 jobs behind `changes.yml`. It does not reach `pkgdown.yml`, the other ungated
-workflows, or a package's own ungated jobs. Each gate still takes a runner for
-a few seconds; a calling job can
-[skip without one](#skipping-without-a-runner). The
+workflows, or a package's own ungated jobs. Coverage and pkgdown belong on main
+only, `full-ci` or not: drop `pull_request` from a caller that still has it, as
+the examples have. Each gate still takes a runner for a few seconds; a calling
+job can [skip without one](#skipping-without-a-runner). The
 [settle timer](#the-settle-timer-and-the-tier-gate) has nothing to delay here.
 
 #### Private repositories
@@ -3267,21 +3272,17 @@ is what the UI shows, and the caller's file name is what the badge URL uses.
 ### Coverage
 
 Copy [`examples/coverage.yml`](examples/coverage.yml) into your package as
-`.github/workflows/coverage.yml`. It measures pull requests, and main weekly
-and on demand rather than on every push to it ("Pushes to main"):
+`.github/workflows/coverage.yml`. It measures main only, weekly and on demand
+rather than on every push to it ("Pushes to main"), and no pull request. A
+`fail-under` floor that no longer holds therefore shows on main:
 
 ```yaml
 on:
-  pull_request:
   schedule:
     - cron: "29 2 * * 6"
   workflow_dispatch:
 
 name: coverage
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
 
 jobs:
   coverage:
