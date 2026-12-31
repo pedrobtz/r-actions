@@ -1,7 +1,7 @@
 on:
   pull_request:
   schedule:
-    # A long run weekly; nightly for a large parser under active work. The
+    # A long run weekly. The
     # corpus cache is what makes the short PR runs and this one add up to a
     # single campaign.
     - cron: "17 3 * * 0"

@@ -5,9 +5,8 @@ on:
   # already checked (README, "Pushes to main").
   pull_request:
   schedule:
-    # Daily while the package is in active development; weekly (for example
-    # "17 3 * * 1") once it is released and changes slow down.
-    - cron: "17 3 * * *"
+    # Weekly, in the package's own slot; dispatch it when it is needed sooner.
+    - cron: "17 3 * * 0"
   workflow_dispatch:
 
 name: gctorture
