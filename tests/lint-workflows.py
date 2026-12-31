@@ -85,6 +85,18 @@ def mirror_problem(script, has_setup_r):
     return None
 
 
+# A job on a runner checks the Ubuntu mirror's speed before its first use of
+# apt (README, "A slow Ubuntu mirror"). setup-r installs four packages with
+# apt itself. A container has its own mirror, and no such list.
+MIRROR_STEP = "apt-mirror"
+APT = re.compile(r"^\s*(?:sudo\s+)?(?:\w+=\S+\s+)*apt-get\s", re.M)
+
+
+def uses_apt(step):
+    return "/setup-r@" in str(step.get("uses", "")) \
+        or APT.search(without_comments(str(step.get("run", "")))) is not None
+
+
 # The longest an artifact may be kept, in days.
 RETENTION_DAYS = 7
 
@@ -101,6 +113,7 @@ TIER_GATE = "tier-gate"
 failures = []
 changes_jobs = {}
 tier_gate_steps = {}
+mirror_steps = {}
 
 
 def fail(workflow, message):
@@ -291,6 +304,14 @@ for path in sorted(WORKFLOWS.glob("*.yml")):
             problem = mirror_problem(str(step.get("run", "")), bool(setups))
             if problem:
                 fail(name, f"job `{job}`, step `{step.get('name')}`, {problem}")
+        if isinstance(triggers, dict) and "workflow_call" in triggers and "container" not in body:
+            first = next((i for i, s in enumerate(steps) if uses_apt(s)), None)
+            probe = next((i for i, s in enumerate(steps) if s.get("id") == MIRROR_STEP), None)
+            if probe is not None:
+                mirror_steps[f"{name} {job}"] = steps[probe]
+            if first is not None and (probe is None or probe > first):
+                fail(name, f"job `{job}` uses apt before a step with the id "
+                           f"`{MIRROR_STEP}`; copy it from another workflow")
     if isinstance(triggers, dict):
         for key, spec in ((triggers.get("workflow_call") or {}).get("inputs") or {}).items():
             # A default runs where the caller's image is, so there is no setup-r.
@@ -378,6 +399,13 @@ if tier_gate_steps:
             fail(name, f"its `{TIER_GATE}` steps differ from {reference}'s; "
                        f"keep every copy identical")
 
+if mirror_steps:
+    reference, step = min(mirror_steps.items())
+    for where, other in sorted(mirror_steps.items()):
+        if other != step:
+            fail(where, f"its `{MIRROR_STEP}` step differs from {reference}'s; "
+                        f"keep every copy identical")
+
 if failures:
     print("Workflow invariants violated:\n", file=sys.stderr)
     for f in failures:
@@ -387,4 +415,5 @@ if failures:
 count = len(list(WORKFLOWS.glob("*.yml")))
 print(f"{count} workflows: permissions are explicit, least-privilege and match WRITERS; no reusable workflow declares concurrency; "
       f"{len(changes_jobs)} carry an identical, fully wired docs-only gate; "
-      f"{len(tier_gate_steps)} wait in the settle environment and end with a complete tier gate.")
+      f"{len(tier_gate_steps)} wait in the settle environment and end with a complete tier gate; "
+      f"{len(mirror_steps)} jobs check the Ubuntu mirror before they use apt.")

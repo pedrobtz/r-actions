@@ -57,6 +57,9 @@ shared budget); v1 stays as it is until v2 is released.
   cloud.r-project.org is only the fallback for a failed download. A job without
   `setup-r` names P3M itself and retries, as `ra_pak` does. The linter enforces
   it.
+- **A runner job checks the Ubuntu mirror before it uses apt**, `setup-r`
+  included, with the `apt-mirror` step copied identically from another
+  workflow. The linter enforces it.
 - **The docs-only gate is one job, copied identically.** Sixteen workflows
   carry the same `changes` job; `changes.yml` is the same gate for a
   package's own workflows. Change all copies together; the linter checks
