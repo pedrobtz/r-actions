@@ -544,6 +544,31 @@ jobs:
           /tmp/rchk/bin/pip install --quiet pyyaml
           PATH="/tmp/rchk/bin:$PATH" bash tests/check-rchk.sh
 
+  check-legs:
+    name: the manual leg typesets, and shuffled tests catch an order dependence
+    # LaTeX as r-cmd-check.yml installs it: what TinyTeX lacks changes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
+        with:
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-tinytex@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
+      - name: Install testthat
+        run: Rscript -e 'install.packages("testthat")'
+      - name: Run the steps on a fixture package
+        env:
+          CHECK_LATEX: "1"
+        run: |
+          python3 -m venv /tmp/check-legs
+          /tmp/check-legs/bin/pip install --quiet pyyaml
+          export PATH="/tmp/check-legs/bin:$PATH"
+          python3 -c 'import yaml; print(next(s["run"] for s in yaml.safe_load(open(".github/workflows/r-cmd-check.yml"))["jobs"]["runners"]["steps"] if s.get("id") == "manual"))' > /tmp/manual.sh
+          bash /tmp/manual.sh
+          bash tests/check-check-legs.sh
+
   alloc-sweep:
     name: alloc-failure sweep fails on the package's crashes only
     # A wrong answer here either hides a package crash under
@@ -599,31 +624,6 @@ jobs:
           python3 -m venv /tmp/shards
           /tmp/shards/bin/pip install --quiet pyyaml
           PATH="/tmp/shards/bin:$PATH" bash tests/check-gctorture-shards.sh
-
-  check-legs:
-    name: the manual leg typesets, and shuffled tests catch an order dependence
-    # LaTeX as r-cmd-check.yml installs it: what TinyTeX lacks changes.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
-        with:
-          use-public-rspm: true
-      - uses: r-lib/actions/setup-tinytex@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
-      - name: Install testthat
-        run: Rscript -e 'install.packages("testthat")'
-      - name: Run the steps on a fixture package
-        env:
-          CHECK_LATEX: "1"
-        run: |
-          python3 -m venv /tmp/check-legs
-          /tmp/check-legs/bin/pip install --quiet pyyaml
-          export PATH="/tmp/check-legs/bin:$PATH"
-          python3 -c 'import yaml; print(next(s["run"] for s in yaml.safe_load(open(".github/workflows/r-cmd-check.yml"))["jobs"]["runners"]["steps"] if s.get("id") == "manual"))' > /tmp/manual.sh
-          bash /tmp/manual.sh
-          bash tests/check-check-legs.sh
 
   pak-retry:
     name: container installs retry a failed download, from P3M first
