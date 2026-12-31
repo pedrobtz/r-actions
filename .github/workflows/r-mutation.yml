@@ -672,6 +672,27 @@ jobs:
           r-version: ${{ inputs.r-version }}
           use-public-rspm: true
 
+      # pak and install.packages() do not read DESCRIPTION's
+      # Additional_repositories, where CRAN asks a package to name the
+      # repository of a Suggests that is not on CRAN, so every job failed with
+      # "Can't find package zuarrow" (zuactglm#54). Appended to the user
+      # profile, which setup-r writes its own repositories to; a package's own
+      # .Rprofile still replaces it, as it does setup-r's.
+      - name: Use the repositories DESCRIPTION names
+        id: extra-repos
+        if: steps.base.outputs.skip == 'false'
+        shell: Rscript {0}
+        run: |
+          field <- if (file.exists("DESCRIPTION")) read.dcf("DESCRIPTION", "Additional_repositories")[1] else NA
+          urls <- strsplit(if (is.na(field)) "" else field, "[,[:space:]]+")[[1]]
+          urls <- urls[nzchar(urls)]
+          if (length(urls)) {
+            names(urls) <- paste0("Additional", seq_along(urls))
+            cat("\noptions(repos = c(getOption(\"repos\"), ", paste(deparse(urls), collapse = " "), "))\n",
+                file = "~/.Rprofile", append = TRUE, sep = "")
+            cat("Added", urls, sep = "\n  ")
+          }
+
       # covr for the coverage that chooses each mutant's tests; imputesrcref
       # for mutator's own locations, which that choice uses. Both mutator and
       # imputesrcref by commit: neither is on CRAN at a version with what is

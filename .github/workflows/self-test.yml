@@ -600,6 +600,22 @@ jobs:
           /tmp/shards/bin/pip install --quiet pyyaml
           PATH="/tmp/shards/bin:$PATH" bash tests/check-gctorture-shards.sh
 
+  extra-repos:
+    name: DESCRIPTION's repositories and version bounds reach the installs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
+        with:
+          use-public-rspm: true
+      - name: Run the two steps through their cases
+        run: |
+          python3 -m venv /tmp/extra-repos
+          /tmp/extra-repos/bin/pip install --quiet pyyaml
+          PATH="/tmp/extra-repos/bin:$PATH" bash tests/check-extra-repos.sh
+
   pak-retry:
     name: container installs retry a failed download, from P3M first
     # A container leg that gave up on one flaky download cost a whole rerun,

@@ -544,6 +544,26 @@ jobs:
           fi
           echo "The thread check is armed: $RTC stopped PROTECT on a worker thread."
 
+      # pak and install.packages() do not read DESCRIPTION's
+      # Additional_repositories, where CRAN asks a package to name the
+      # repository of a Suggests that is not on CRAN, so every job failed with
+      # "Can't find package zuarrow" (zuactglm#54). Appended to the user
+      # profile, which setup-r writes its own repositories to; a package's own
+      # .Rprofile still replaces it, as it does setup-r's.
+      - name: Use the repositories DESCRIPTION names
+        id: extra-repos
+        shell: Rscript {0}
+        run: |
+          field <- if (file.exists("DESCRIPTION")) read.dcf("DESCRIPTION", "Additional_repositories")[1] else NA
+          urls <- strsplit(if (is.na(field)) "" else field, "[,[:space:]]+")[[1]]
+          urls <- urls[nzchar(urls)]
+          if (length(urls)) {
+            names(urls) <- paste0("Additional", seq_along(urls))
+            cat("\noptions(repos = c(getOption(\"repos\"), ", paste(deparse(urls), collapse = " "), "))\n",
+                file = "~/.Rprofile", append = TRUE, sep = "")
+            cat("Added", urls, sep = "\n  ")
+          }
+
       # Into the front end's own library. Suggests too: testthat and the
       # packages tests use are usually suggested.
       - name: Install dependencies
@@ -562,7 +582,9 @@ jobs:
             [ "$attempt" -lt 3 ] || cran=https://cloud.r-project.org
             status=0
             RA_CRAN="$cran" "$RTC" --no-save -s -e '
-              options(repos = c(CRAN = Sys.getenv("RA_CRAN")), Ncpus = 4L)
+              r <- getOption("repos")
+              r <- c(CRAN = Sys.getenv("RA_CRAN"), r[grepl("^Additional", names(r))])
+              options(repos = r, Ncpus = 4L)
               for (p in c("remotes", "testthat", "pkgload")) {
                 if (!requireNamespace(p, quietly = TRUE)) install.packages(p)
               }
@@ -577,6 +599,53 @@ jobs:
           done
           echo "::error::A dependency could not be downloaded in three attempts, so the tests were not run. The log above names it."
           exit 1
+
+      # The image carries older packages, and `upgrade = "never"` above keeps
+      # one that is too old for DESCRIPTION: zuactglm asks for withr (>= 3.0.3),
+      # ran with the image's older one, and its stream-restore tests failed
+      # (#164). So whatever misses its bound is installed again, and one that
+      # still misses it stops the job by name.
+      - name: Meet the version bounds in DESCRIPTION
+        id: bounds
+        shell: bash
+        run: |
+          set -eu
+          cat > /tmp/bounds.R <<'BOUNDS'
+          d <- read.dcf("DESCRIPTION", c("Depends", "Imports", "LinkingTo", "Suggests"))
+          deps <- trimws(unlist(strsplit(d[!is.na(d)], ",")))
+          re <- "^([[:alnum:].]+)[[:space:]]*[(][[:space:]]*(>=|>|==)[[:space:]]*([^[:space:])]+)[[:space:]]*[)]$"
+          deps <- grep(re, deps, value = TRUE)
+          deps <- data.frame(pkg = sub(re, "\\1", deps), op = sub(re, "\\2", deps), want = sub(re, "\\3", deps))
+          deps <- deps[deps$pkg != "R", ]
+          # Installed and too old. A package that is missing is the install
+          # step's to report, and a Suggests may be.
+          old <- function() {
+            have <- vapply(deps$pkg, function(p) {
+              f <- system.file("DESCRIPTION", package = p)
+              if (nzchar(f)) unname(read.dcf(f, "Version")[1]) else NA_character_
+            }, "")
+            miss <- vapply(seq_along(have), function(i) !is.na(have[i]) &&
+              !do.call(deps$op[i], list(package_version(have[i]), package_version(deps$want[i]))), NA)
+            cbind(deps, have = unname(have))[miss, ]
+          }
+          bad <- old()
+          if (nrow(bad)) {
+            cat(sprintf("%s %s is installed, DESCRIPTION asks for %s %s\n", bad$pkg, bad$have, bad$op, bad$want), sep = "")
+            r <- getOption("repos")
+            extra <- r[grepl("^Additional", names(r))]
+            for (cran in c("https://packagemanager.posit.co/cran/latest", "https://cloud.r-project.org")) {
+              install.packages(unique(bad$pkg), repos = c(CRAN = cran, extra), Ncpus = 4L)
+              bad <- old()
+              if (!nrow(bad)) break
+            }
+          }
+          if (nrow(bad)) {
+            cat(sprintf("::error::%s %s does not meet DESCRIPTION's %s %s, so the tests were not run.\n", bad$pkg, bad$have, bad$op, bad$want), sep = "")
+            quit(status = 1)
+          }
+          cat("Every version bound in DESCRIPTION holds.\n")
+          BOUNDS
+          "$RTC" --no-save --no-echo -f /tmp/bounds.R
 
       - name: Apply caller environment
         if: inputs.env != ''
