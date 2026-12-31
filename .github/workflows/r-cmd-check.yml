@@ -64,6 +64,16 @@ on:
           r-lib/actions template carries, because the `containers` job covers
           that ground against CRAN's own compilers. Add it back if you want a
           plain R-devel leg as insurance against a stale container image.
+
+          The default has no Windows R-devel leg, which is what win-builder
+          checks and nothing else here does. Add
+          `{"os": "windows-latest", "r": "devel"}` for a package bound for
+          CRAN.
+
+          `"manual": true` on an Ubuntu or macOS row installs LaTeX there and
+          drops `--no-manual` from `args` and `build-args`, so that leg
+          builds the PDF manual. One row is enough. Without it no leg builds
+          it, and an Rd that LaTeX cannot typeset is first seen by CRAN.
         type: string
         required: false
         default: >-
@@ -163,6 +173,15 @@ on:
         type: string
         required: false
         default: 'c("--no-manual")'
+      shuffle-tests:
+        description: >
+          In the full profile, run the testthat suite once more on the first
+          `runners` leg with the tests of each file in random order, so that
+          a test which needs an earlier one to have run fails. The log gives
+          the seed. Needs testthat 3.3.0 or later.
+        type: boolean
+        required: false
+        default: false
       nosuggests:
         description: >
           Run the `nosuggests` job: R CMD check in the R-hub `nosuggests`
@@ -1097,13 +1116,28 @@ jobs:
           EOF
           Rscript "$script"
 
+      # A roxygen title with a raw Greek letter passed every leg and stopped
+      # CRAN's "checking PDF version of manual" with 52 LaTeX errors (#163).
+      # TinyTeX's default bundle lacks some of what R's Rd.sty loads.
+      - uses: r-lib/actions/setup-tinytex@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
+        if: matrix.config.manual == true
+
+      - name: Install what the PDF manual needs
+        id: manual
+        if: matrix.config.manual == true
+        shell: bash
+        run: |
+          set -eu
+          tlmgr update --self
+          tlmgr install ec fancyvrb helvetic hyperref inconsolata makeindex psnfss times courier upquote url xcolor
+
       # error-on drops to "error" only when the caller listed warnings it
       # accepts; the gate step below then re-imposes the same strictness
       # against that list. With no list this is the action's own default.
       - uses: r-lib/actions/check-r-package@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
-          args: ${{ inputs.args }}
-          build_args: ${{ inputs.build-args }}
+          args: ${{ matrix.config.manual == true && format('setdiff({0}, "--no-manual")', inputs.args) || inputs.args }}
+          build_args: ${{ matrix.config.manual == true && format('setdiff({0}, "--no-manual")', inputs.build-args) || inputs.build-args }}
           upload-snapshots: true
           error-on: ${{ inputs.allowed-warnings == '' && '"warning"' || '"error"' }}
 
@@ -1241,6 +1275,46 @@ jobs:
             exit 1
           fi
           echo "Every skip is in the allow-list."
+
+      # An order dependence between tests stays green for as long as nobody
+      # reorders them (imf.data#51). The seed is the run's number, so a rerun
+      # of a failed job repeats its order and the next run has another.
+      - name: Run the tests in random order
+        id: shuffle
+        if: >-
+          inputs.shuffle-tests && strategy.job-index == 0
+          && needs.changes.outputs.profile != 'quick' && needs.changes.outputs.scope != 'metadata'
+        shell: Rscript {0}
+        env:
+          TESTTHAT_PARALLEL: "false"
+        run: |
+          if (!dir.exists("tests/testthat")) {
+            cat("::warning::shuffle-tests is set, but there is no tests/testthat to run.\n")
+            quit(status = 0)
+          }
+          if (!"shuffle" %in% names(formals(testthat::test_dir))) {
+            cat("::error::shuffle-tests needs testthat 3.3.0 or later; this is ", format(packageVersion("testthat")), ".\n", sep = "")
+            quit(status = 1)
+          }
+          seed <- as.integer(as.numeric(Sys.getenv("GITHUB_RUN_ID")) %% 1e6)
+          pkg <- unname(read.dcf("DESCRIPTION", "Package")[1])
+          lib <- tempfile("shuffle-lib")
+          dir.create(lib)
+          install.packages(".", lib = lib, repos = NULL, type = "source")
+          .libPaths(c(lib, .libPaths()))
+          again <- sprintf("set.seed(%d); devtools::test(shuffle = TRUE)", seed)
+          cat("Seed ", seed, ". To repeat this order: ", again, "\n", sep = "")
+          set.seed(seed)
+          res <- as.data.frame(testthat::test_dir("tests/testthat", package = pkg, load_package = "installed",
+            reporter = "summary", stop_on_failure = FALSE, shuffle = TRUE))
+          if (!nrow(res)) {
+            cat("::error::the shuffled run found no tests.\n")
+            quit(status = 1)
+          }
+          if (any(res$failed > 0 | res$error)) {
+            cat("::error::a test fails in random order. To repeat it: ", again, "\n", sep = "")
+            quit(status = 1)
+          }
 
   containers:
     needs: changes
@@ -1623,8 +1697,8 @@ jobs:
       #
       # build_args is fixed here rather than taken from the caller: these
       # images carry no LaTeX, and vignette compaction needs tooling they do
-      # not have either. The PDF manual is platform-independent, and the
-      # macOS and Windows legs above build it. Note that a caller who
+      # not have either. The PDF manual is platform-independent, and a
+      # `runners` row with `manual: true` builds it. Note that a caller who
       # overrides `args` without keeping --no-manual will hit the same wall
       # from the check side.
       #

@@ -77,6 +77,31 @@ Two jobs, covering the two halves of CRAN's
 | `runners` | macOS, Windows, Ubuntu release + oldrel-1 | the macOS, Windows and release/oldrel Linux flavors |
 | `containers` | `clang23`, `ubuntu-clang`, `ubuntu-gcc16` | `r-devel-linux-x86_64-debian-clang`, `r-devel-linux-x86_64-debian-gcc` |
 
+**Two legs you add for CRAN.** The default has no Windows R-devel leg, which is
+what win-builder checks and nothing else here covers, and no leg builds the PDF
+manual, so an Rd that LaTeX cannot typeset, such as a raw `λ` in a title, is
+first seen by CRAN. A package bound for CRAN passes both:
+
+```yaml
+    with:
+      runners: |
+        [{"os": "macos-latest", "r": "release"},
+         {"os": "windows-latest", "r": "release"},
+         {"os": "windows-latest", "r": "devel"},
+         {"os": "ubuntu-latest", "r": "release", "manual": true},
+         {"os": "ubuntu-latest", "r": "oldrel-1"}]
+```
+
+`"manual": true` installs LaTeX on that leg and drops `--no-manual` from `args`
+and `build-args` there. Put it on an Ubuntu or macOS row. The other jobs keep
+`--no-manual`: their images have no LaTeX.
+
+**Tests in random order.** `shuffle-tests: true` runs the testthat suite once
+more in the full profile, on the first `runners` leg, with the tests of each
+file shuffled. A test that needs an earlier one to have run then fails. The log
+prints the seed and the line that repeats the order; a rerun of the same run
+repeats it too. It needs testthat 3.3.0.
+
 The `containers` job is the part an ordinary matrix cannot do. Those two
 flavors differ from any GitHub runner in the **compiler**: clang 23 building C
 as `-std=gnu23`, and GCC 16. `ubuntu-latest` carries neither — its clang still
