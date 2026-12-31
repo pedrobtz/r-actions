@@ -219,8 +219,10 @@ jobs:
         run: |
           set -eu
           # The workflow's own issue only: anyone can open one of this title.
-          number=$(gh issue list --state open --app github-actions --limit 100 --json number,title \
-            | jq -r --arg t "$TITLE" '[.[] | select(.title == $t) | .number] | min // empty')
+          # Not `gh issue list --app`: it found none of five such issues in
+          # pedrobtz/packages, so each week would have opened another.
+          number=$(gh api "repos/${GH_REPO}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            | jq -r --arg t "$TITLE" '[.[] | select(.title == $t and .pull_request == null) | .number] | min // empty')
           if [ -n "$number" ]; then
             gh issue edit "$number" --body-file ci-minutes.md
           else
