@@ -134,6 +134,13 @@ which CRAN's `C17FLAGS` omit), every C++ standard as `CXXFLAGS`. `clang23`'s
 `CXX` drops R's `-std=gnu++20`, and clang 23 defaults to C++17, so its profile
 restores it; `CXX_STD = CXX17` still gets `-std=gnu++17`.
 
+**Fortran on `clang23`.** The image compiles with flang but neither links
+flang's runtime nor sets `FCFLAGS`
+([r-hub/containers#130](https://github.com/r-hub/containers/issues/130)), so a
+package that calls the runtime failed to load and `.f90` files lost the
+image's flags. The profile adds both. The job logs `FC`, `FFLAGS`, `FCFLAGS`
+and `FLIBS` beside the C flags.
+
 **What still differs.** `ubuntu-gcc16` is a GCC 16.0.1 snapshot where CRAN runs
 Debian's 16.2.0, and Ubuntu's GCC enables hardening by default
 (`-fstack-protector-strong` and friends) that Debian's does not; `gcc16` is the

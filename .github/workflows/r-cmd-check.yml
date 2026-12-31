@@ -1502,6 +1502,11 @@ jobs:
               clang23)            # r-devel-linux-x86_64-fedora-clang (libc++)
                 echo "CC += -std=gnu23"
                 echo "CXX += -std=gnu++20"   # the image's CXX drops R's; clang 23 defaults to C++17
+                # The image compiles Fortran with flang but links without its
+                # runtime (undefined symbol: _FortranASpread at load) and sets
+                # no FCFLAGS, so .f90 files got Makeconf's (r-hub/containers#130).
+                printf '%s\n' 'ifneq (,$(findstring flang,$(FC)))' 'FCFLAGS = $(FFLAGS)' \
+                  'FLIBS += $(shell $(FC) -print-file-name=libflang_rt.runtime.a)' 'endif'
                 c="-O3 -Wall -pedantic -Wp,-D_FORTIFY_SOURCE=3"
                 c17="-O3 -Wall -pedantic -Wno-strict-prototypes -Wp,-D_FORTIFY_SOURCE=3"
                 cxx="-O3 -Wall -pedantic -frtti -Wp,-D_FORTIFY_SOURCE=3 -Wno-missing-template-arg-list-after-template-kw" ;;
@@ -1534,7 +1539,7 @@ jobs:
       - name: Record the toolchain, after the override
         run: |
           set -eu
-          for v in CC CXX CPPFLAGS CFLAGS C17FLAGS CXXFLAGS CXX17FLAGS; do
+          for v in CC CXX CPPFLAGS CFLAGS C17FLAGS CXXFLAGS CXX17FLAGS FC FFLAGS FCFLAGS FLIBS; do
             printf '%s = %s\n' "$v" "$(R CMD config $v)"
           done
           printf 'int main(void){return 0;}\n' > /tmp/probe2.c
@@ -1935,6 +1940,11 @@ jobs:
               clang23)            # r-devel-linux-x86_64-fedora-clang (libc++)
                 echo "CC += -std=gnu23"
                 echo "CXX += -std=gnu++20"   # the image's CXX drops R's; clang 23 defaults to C++17
+                # The image compiles Fortran with flang but links without its
+                # runtime (undefined symbol: _FortranASpread at load) and sets
+                # no FCFLAGS, so .f90 files got Makeconf's (r-hub/containers#130).
+                printf '%s\n' 'ifneq (,$(findstring flang,$(FC)))' 'FCFLAGS = $(FFLAGS)' \
+                  'FLIBS += $(shell $(FC) -print-file-name=libflang_rt.runtime.a)' 'endif'
                 c="-O3 -Wall -pedantic -Wp,-D_FORTIFY_SOURCE=3"
                 c17="-O3 -Wall -pedantic -Wno-strict-prototypes -Wp,-D_FORTIFY_SOURCE=3"
                 cxx="-O3 -Wall -pedantic -frtti -Wp,-D_FORTIFY_SOURCE=3 -Wno-missing-template-arg-list-after-template-kw" ;;
@@ -1963,7 +1973,7 @@ jobs:
       - name: Record the toolchain, after the override
         run: |
           set -eu
-          for v in CC CXX CPPFLAGS CFLAGS C17FLAGS CXXFLAGS CXX17FLAGS; do
+          for v in CC CXX CPPFLAGS CFLAGS C17FLAGS CXXFLAGS CXX17FLAGS FC FFLAGS FCFLAGS FLIBS; do
             printf '%s = %s\n' "$v" "$(R CMD config $v)"
           done
           $(R CMD config CC) --version | head -1
