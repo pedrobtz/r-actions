@@ -2792,6 +2792,27 @@ On 30 December 2026 clang23 failed in five packages within seconds of asking
 cloud.r-project.org for a version released that day, while the runner legs,
 on P3M, did not ([#106](https://github.com/pedrobtz/r-actions/issues/106)).
 
+#### A slow Ubuntu mirror
+
+GitHub's runners take Ubuntu packages from a mirror next to them,
+`azure.archive.ubuntu.com`, and that mirror is at times very slow for one
+machine while the others are fine. Of 887 runner jobs in 8 packages between 24
+and 31 December 2026, 16 (1.8 %) took over 5 minutes to install R and its
+dependencies, which usually takes 0.5 to 1, and 12 of those were cancelled at
+their time limit. apt ran at 0.1 to 0.4 MB/s there, against 10 or more, while
+the Actions cache reached 6 to 58 MB/s on the same machines. The image lists
+`archive.ubuntu.com` as a second mirror, but apt moves on from a mirror that
+stalls, not from one that is slow.
+
+So every job that installs with apt on a runner first times a 1.8 MB file from
+the mirror (`Avoid a slow Ubuntu mirror`). Under 1 MB/s it times the second
+one too, and puts the slow mirror last if the second is more than twice as
+fast. Both speeds are in the log, and a switch leaves a notice on the run. It
+takes a second or less on a good machine and 10 at most, and never fails the
+job. A mirror that turns slow later in the job is not caught: 2 of the 16 were
+fast at first. macOS, Windows, containers and images without
+`/etc/apt/apt-mirrors.txt` are left alone.
+
 #### Cancel what a new push supersedes
 
 The examples also cancel a pull request's run when a new push replaces it:

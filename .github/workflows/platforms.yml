@@ -517,6 +517,51 @@ jobs:
         with:
           persist-credentials: false
 
+      # GitHub's default Ubuntu mirror is at times slow for one machine: in
+      # December 2026, 16 of 887 runner jobs took over 5 minutes to install R
+      # and its dependencies, not 1, at 0.1 to 0.4 MB/s. apt leaves a mirror
+      # that stalls, never a slow one. README, "A slow Ubuntu mirror".
+      - name: Avoid a slow Ubuntu mirror
+        id: apt-mirror
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          list=/etc/apt/apt-mirrors.txt
+          if [ ! -f "$list" ]; then
+            echo "This image has no mirror list; nothing to do."
+            exit 0
+          fi
+          release=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          # Bytes per second for a 1.8 MB file; 0 when it cannot be had. curl's
+          # 28 is the time limit, which a slow mirror reaches.
+          speed() {
+            local out rc=0
+            out=$(curl -sfL -o /dev/null --max-time 5 -w '%{speed_download}' \
+              "${1%/}/dists/${release}/main/binary-amd64/Packages.gz") || rc=$?
+            case "$rc" in 0|28) echo "${out%%.*}" ;; *) echo 0 ;; esac
+          }
+          first=$(awk '/priority:1$/ { print $1; exit }' "$list")
+          second=$(awk '/priority:2$/ { print $1; exit }' "$list")
+          if [ -z "$first" ] || [ -z "$second" ]; then
+            echo "The mirror list has no first and second mirror; nothing to do."
+            exit 0
+          fi
+          was=$(speed "$first")
+          echo "${first}: $((was / 1000)) kB/s"
+          [ "$was" -lt 1000000 ] || exit 0
+          now=$(speed "$second")
+          echo "${second}: $((now / 1000)) kB/s"
+          if [ "$now" -le $((was * 2)) ]; then
+            echo "The second mirror is no better; the list stays as it is."
+            exit 0
+          fi
+          # Last, not gone: it is still there if the others fail.
+          new=$(awk -v slow="$first" '$1 == slow { print $1 "\tpriority:9"; next } { print }' "$list")
+          printf '%s\n' "$new" | sudo tee "$list" > /dev/null
+          echo "::notice::${first} is slow here ($((was / 1000)) kB/s); apt uses ${second} first ($((now / 1000)) kB/s)."
+
       - uses: r-lib/actions/setup-r@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2.14.0
         if: ${{ inputs.setup-r }}
         with:
