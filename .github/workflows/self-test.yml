@@ -83,6 +83,21 @@ jobs:
           /tmp/gate/bin/pip install --quiet pyyaml
           PATH="/tmp/gate/bin:$PATH" bash tests/check-gate.sh
 
+  tier-gate:
+    name: tier gate passes on success or skipped only, and setup requires only checks that report
+    # The tier gate is the check a ruleset requires: wrong, it lets a red
+    # run merge or blocks every merge, and nothing else fails.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the gate and the setup script's check list through their cases
+        run: |
+          python3 -m venv /tmp/tier-gate
+          /tmp/tier-gate/bin/pip install --quiet pyyaml
+          PATH="/tmp/tier-gate/bin:$PATH" bash tests/check-tier-gate.sh
+
   asan-lib:
     name: asan job installs outside the checkout, so the tarball ships no library
     # A library under the checkout goes into `R CMD build .`'s tarball. That

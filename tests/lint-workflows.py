@@ -88,8 +88,19 @@ def mirror_problem(script, has_setup_r):
 # The longest an artifact may be kept, in days.
 RETENTION_DAYS = 7
 
+# The settle timer and the tier gate (README, "The settle timer and the tier
+# gate"). Every job a gated workflow runs beside `changes` waits in the
+# settle environment on a settled push; a job without it would run at once on
+# every push and defeat the timer for its whole workflow, and nothing would
+# fail. The tier gate is the one check a ruleset requires, so a job missing
+# from its `needs` could fail without blocking a merge.
+SETTLE_DEFAULT = "ci-settle"
+SETTLE_NAME = ("needs.changes.outputs.settle == 'true'", "inputs.settle-environment")
+TIER_GATE = "tier-gate"
+
 failures = []
 changes_jobs = {}
+tier_gate_steps = {}
 
 
 def fail(workflow, message):
@@ -138,9 +149,19 @@ def check_gate(name, doc, call):
                            f"`auto` and the `full-ci` label")
     elif "R_ACTIONS_PROFILE" in env:
         fail(name, "sets R_ACTIONS_PROFILE but has no `profile` input")
+    # The follow-up legs come from the quick matrices, which the identical
+    # `changes` job can only read through the workflow-level env.
+    for key, var in (("quick-runners", "R_ACTIONS_QUICK_RUNNERS"),
+                     ("quick-containers", "R_ACTIONS_QUICK_CONTAINERS")):
+        if key in inputs and env.get(var) != "${{ inputs.%s }}" % key:
+            fail(name, f"has a `{key}` input, so needs `env: {var}: "
+                       f"${{{{ inputs.{key} }}}}` for its follow-up legs")
+
+    if name != "changes.yml":
+        check_tier_gate(name, jobs, inputs)
 
     for job, body in jobs.items():
-        if job == "changes" or not isinstance(body, dict):
+        if job in ("changes", TIER_GATE) or not isinstance(body, dict):
             continue
         needs = body.get("needs")
         needs = [needs] if isinstance(needs, str) else (needs or [])
@@ -150,6 +171,43 @@ def check_gate(name, doc, call):
         if not str(body.get("if", "")).startswith(gate):
             fail(name, f"job `{job}` must start its `if:` with `{gate}`, "
                        f"so a failed or skipped gate runs it")
+
+
+def check_tier_gate(name, jobs, inputs):
+    """The settle environment on every job, and the tier gate over them all."""
+    spec = inputs.get("settle-environment")
+    if not isinstance(spec, dict) or spec.get("type") != "string" \
+            or spec.get("default") != SETTLE_DEFAULT:
+        fail(name, f"needs a `settle-environment` string input defaulting "
+                   f"to `{SETTLE_DEFAULT}`")
+    heavy = [j for j in jobs if j not in ("changes", TIER_GATE)]
+    for job in heavy:
+        env = (jobs[job] or {}).get("environment")
+        if not isinstance(env, dict) or env.get("deployment") is not False \
+                or not all(part in str(env.get("name", "")) for part in SETTLE_NAME):
+            fail(name, f"job `{job}` must wait in the settle environment: "
+                       f"`environment: {{name: ${{{{ {SETTLE_NAME[0]} && "
+                       f"{SETTLE_NAME[1]} || '' }}}}, deployment: false}}`")
+    gate = jobs.get(TIER_GATE)
+    if not isinstance(gate, dict):
+        fail(name, f"has no `{TIER_GATE}` job; every gated workflow ends "
+                   f"with one, for a ruleset to require")
+        return
+    needs = gate.get("needs")
+    needs = [needs] if isinstance(needs, str) else (needs or [])
+    missing = sorted(set(["changes"] + heavy) - set(needs))
+    if missing:
+        fail(name, f"`{TIER_GATE}` does not need {', '.join(missing)}; a "
+                   f"failure there would not block a merge")
+    if gate.get("name") != "tier gate":
+        fail(name, f"`{TIER_GATE}` must be named `tier gate`: rulesets "
+                   f"require `<caller job> / tier gate`")
+    if str(gate.get("if", "")).strip() != "always()":
+        fail(name, f"`{TIER_GATE}` must run `if: always()`; skipped, it "
+                   f"would count as passed")
+    if "environment" in gate:
+        fail(name, f"`{TIER_GATE}` must not wait in the settle environment")
+    tier_gate_steps[name] = gate.get("steps")
 
 
 RANK = {"none": 0, "read": 1, "write": 2}
@@ -313,6 +371,13 @@ if changes_jobs:
             fail(name, f"its `changes` job differs from {reference}'s; keep "
                        f"every copy identical")
 
+if tier_gate_steps:
+    reference, steps = min(tier_gate_steps.items())
+    for name, other in sorted(tier_gate_steps.items()):
+        if other != steps:
+            fail(name, f"its `{TIER_GATE}` steps differ from {reference}'s; "
+                       f"keep every copy identical")
+
 if failures:
     print("Workflow invariants violated:\n", file=sys.stderr)
     for f in failures:
@@ -321,4 +386,5 @@ if failures:
 
 count = len(list(WORKFLOWS.glob("*.yml")))
 print(f"{count} workflows: permissions are explicit, least-privilege and match WRITERS; no reusable workflow declares concurrency; "
-      f"{len(changes_jobs)} carry an identical, fully wired docs-only gate.")
+      f"{len(changes_jobs)} carry an identical, fully wired docs-only gate; "
+      f"{len(tier_gate_steps)} wait in the settle environment and end with a complete tier gate.")

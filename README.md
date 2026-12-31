@@ -206,6 +206,7 @@ Optional inputs:
       profile: full                                    # default; see Usage
       quick-runners: '[{"os": "ubuntu-latest", "r": "release"}]'  # default
       quick-containers: '["clang23"]'                  # default
+      settle-environment: ci-settle                    # default; "" never waits
 ```
 
 **The Windows runners are overridden to compile the way CRAN's Windows
@@ -2880,6 +2881,110 @@ inputs, and the corpus cache carries it from one scheduled run to the next.
 packages that copy `47 4 * * 1` start forty full sets on the same minute.
 Spread them: a different hour and weekday per package, a different minute per
 workflow.
+
+### The settle timer and the tier gate
+
+Each push to a pull request used to run the whole quick set, which takes the
+wide gctorture step, the sanitizers, rchk and lto with it, and a pull request
+is pushed many times before it is ready. The concurrency group cancels a
+superseded run, but only after it has taken its runners. The settle timer
+makes a further push wait first, holding no runner, so that a push the next
+one replaces within the wait costs almost nothing. The tier gate gives each
+workflow one check that a ruleset can require, so that nothing merges until
+the push that is merged has run everything. Both are enforced by GitHub: an
+environment's wait timer and a ruleset. Neither depends on whoever pushes
+remembering a rule.
+
+**When a run waits.** The shared `changes` job sets `settle` on a
+`pull_request` event whose action is `synchronize` (a further push), when the
+pull request changes code, unless the caller workflow's last completed run on
+the pull request failed. Every job beside `changes` then names the caller's
+`settle-environment` (default `ci-settle`) with `deployment: false`: it waits
+there for the environment's wait timer, as *Waiting* in the run, and only
+then asks for a runner. No deployment is recorded. A new push cancels the
+waiting run, and its own wait starts again from zero.
+
+Nothing waits on a pull request's first run (`opened`), a `reopened`, a
+label change, a schedule, a manual dispatch, a push to main, a documentation
+or metadata change, or in a private repository (which runs one quick check
+anyway). Nothing waits after a red run either ("sticky red"): the run that
+follows a failure runs everything at once, because whoever is fixing it wants
+the answer now. Cancelled runs do not count; one cancelled while it waited
+says nothing. If the runs API cannot be read, the run settles. With no
+environment of that name, or one without a wait timer, nothing waits: the
+setup below is what turns it on.
+
+**The follow-up legs run at once.** r-cmd-check does not make every push
+wait for its answer. Its `quick-runners` and `quick-containers` legs (Ubuntu
+R-release and `clang23` by default) never wait, so under the quick profile
+its R CMD check is exactly what it was. Under `full-ci`, Windows R-release
+runs at once too, and macOS R-release when the push (`before...after`)
+changes `src/` or its changes cannot be listed; the other legs, `nosuggests`
+and `nold` wait. The `changes` job lists these legs in its `followup-runners`
+output, as `os/r` for a runner leg and the image name for a container; a leg
+matches only by that exact text, so `macos-14` is not `macos-latest`.
+
+| A further push to a pull request | At once | After the wait |
+|---|---|---|
+| no label | r-cmd-check's quick legs | every other gated job: sanitizers, gctorture, rchk, lto, analyzers, and the rest the caller runs |
+| `full-ci` | the quick legs, Windows R-release, and macOS R-release when `src/` changed | the rest of the full set |
+| `ci:docs`, `ci:minimal`, `skip-ci:<workflow>` | what the label leaves, as before | nothing: these never wait |
+| after a red run | everything | nothing |
+
+**The tier gate.** Every gated workflow ends with a job named `tier gate`
+that needs every other job and runs `if: always()`. It passes when every job
+passed or was skipped, and fails on anything else, a cancelled run included.
+It is never skipped itself, because a skipped required check counts as
+passed. From a caller its check is `<calling job> / tier gate`:
+`R-CMD-check / tier gate`, `sanitizers / tier gate` and so on. A label that
+skips jobs leaves the gate green on what ran. `tests/lint-workflows.py` fails
+a heavy job that does not name the settle environment, and a job missing from
+the gate's `needs`.
+
+**Setup, once per repository.** Callers need no edit.
+`scripts/setup-tier-gate.sh` creates the environment and the ruleset. It is a
+dry run until `--apply`, and running it again updates both:
+
+```sh
+scripts/setup-tier-gate.sh pedrobtz/zusmt            # what it would do
+scripts/setup-tier-gate.sh pedrobtz/zusmt --apply    # environment and ruleset
+scripts/setup-tier-gate.sh pedrobtz/zusmt --only environment --apply
+```
+
+It puts the environment `ci-settle` with a 20-minute wait timer (`--wait`)
+and no branch policy, and a ruleset named `tier-gate`, separate from any
+other: on the default branch, enforced, with no bypass actors, requiring each
+`<calling job> / tier gate` from the GitHub Actions app. The checks come from
+the repository's own callers (`--ref` reads another branch's). A check is
+required only where it is sure to report on every pull request: a caller
+triggered by `pull_request` with no `paths` filter, a calling job with no
+`if:` of its own (a skipped calling job reports no tier gate, and a required
+check that never reports blocks every merge), and an r-actions ref that has
+the gate. Everything left out is listed with the reason. With no bypass
+actors, `gh pr merge --admin` is refused too while a gate is pending or red.
+
+**What it costs.** A further push waits the timer before its heavy jobs
+start, 20 minutes by default, and the waiting jobs use no runner minutes.
+Each gated workflow adds one `tier gate` job of a few seconds per run. A
+wait timer in a private repository needs GitHub Enterprise; on another plan
+the environment cannot carry one, so nothing waits there.
+
+**Failure modes.** A required check that never reports blocks every merge:
+a caller renamed, a calling job given an `if:`, a caller moved behind a
+`paths` filter, or `@v1` pinned back before the gate existed. Rerun the setup
+script after any such change. A run cancelled by a new push leaves its gate
+red on the old commit, which does not matter: the ruleset reads the gate of
+the pull request's head.
+
+**The escape hatch** is the ruleset. Turn it off, or delete it, from the
+repository's Settings → Rules, or:
+
+```sh
+gh api -X DELETE repos/OWNER/REPO/rulesets/$(gh api repos/OWNER/REPO/rulesets --jq '.[] | select(.name == "tier-gate") | .id')
+```
+
+To stop the waiting, delete the environment, or pass
+`settle-environment: ""` from a caller.
 
 ### Documentation-only changes
 
