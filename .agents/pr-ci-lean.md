@@ -51,6 +51,11 @@ opt in.
 - [x] Cases in `tests/check-gate.sh`; `tests/check-pr-ci.sh` for the rest.
 - [x] README: "Lean pull requests".
 
+The settle timer (#191) is first released together with this. Its trial on
+zusmt was stopped before a pushed run finished, so a second push to #194
+checks the case every package is in: `settle` is true and the repository has
+no `ci-settle` environment. A lean pull request never settles.
+
 ## Step 2: the packages
 
 - [ ] Try the variable on two or three packages after the release.
