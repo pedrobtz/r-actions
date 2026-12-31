@@ -1174,6 +1174,29 @@ sets `NOT_CRAN`, so anything behind `skip_on_cran()` *will* run here — and
 tests that check limits (row counts, column caps, file sizes) rather than
 memory safety cost this job a great deal and tell it nothing.
 
+#### Splitting a long run
+
+Where step 100 takes an hour or more, `shards` splits it over that many jobs,
+up to 16:
+
+```yaml
+jobs:
+  gctorture:
+    uses: pedrobtz/r-actions/.github/workflows/gctorture.yml@v1
+    with:
+      profile: auto
+      shards: 8
+```
+
+Each job keeps every n-th `test_that()` call, counted over the whole suite,
+with all the other code of its files, and every test runs in exactly one job.
+A file is not the unit, because one long file would then set the time. So a
+test must not rely on another test of its file having run before it; a suite
+that passes with `shuffle = TRUE` is fine. Only runs at `step` are split: a pull
+request stays one job named `gctorture`. Each job installs and compiles for
+itself, and takes one of the account's runners, so split no further than you
+need.
+
 #### Wide on pull requests, step 100 on a schedule
 
 Step 100 on every merge is still the slowest job each time. Another
