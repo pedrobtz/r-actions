@@ -62,7 +62,7 @@ if [ "$part" = all ] || [ "$part" = mutation ]; then
   while IFS= read -r kv; do [ -n "$kv" ] && export "${kv%%=*}=${kv#*=}"; done < "$envf"
   ( cd "$d" && RUNNER_TEMP="$d/tmp" TESTS=mtest bash "$work/mut-run.sh" > "$d/run.log" 2>&1 ) \
     || { echo "FAIL mutation: the run step failed"; cat "$d/run.log"; exit 1; }
-  ( cd "$d" && GITHUB_WORKSPACE="$d" GITHUB_STEP_SUMMARY="$d/summary.md" bash "$work/mut-report.sh" > /dev/null )
+  ( cd "$d" && GITHUB_WORKSPACE="$d" MIN_MUTANTS=0 GITHUB_STEP_SUMMARY="$d/summary.md" bash "$work/mut-report.sh" > /dev/null )
   want "$d/survivors.txt" '^src/lib.c:5:.*Replaced > with >=' "mutation: \`> 100\` -> \`>= 100\`, untested, survives"
   want "$d/killed.txt" '^src/lib.c:7:.*Replaced > with >=' "mutation: \`> 0\` -> \`>= 0\`, tested at 0, is killed"
   if grep -q '^src/lib.c:7:' "$d/survivors.txt"; then
