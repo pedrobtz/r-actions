@@ -1066,6 +1066,7 @@ jobs:
       # dispatch keep the install first, so an uninstrumented build fails in
       # minutes rather than after the whole check.
       - name: Install and verify instrumentation
+        id: ubsan-install
         if: ${{ !startsWith(github.event_name, 'pull_request') }}
         run: |
           set -euo pipefail
@@ -1073,8 +1074,16 @@ jobs:
             echo "No src/ directory: nothing to instrument."
             exit 0
           fi
+          # A file with nothing UBSan can check, such as one with only
+          # R_init_<pkg>, refers to no handler though the flag reached the
+          # compiler (zutempo#19). Then the compile lines have the answer.
+          flagged() {   # flagged LOG: every compile in it has the flag
+            grep -E '(^| )-c ' "$1" > "$RUNNER_TEMP/compiles" || return 1
+            ! grep -qv -e '-fsanitize=[a-z,]*undefined' "$RUNNER_TEMP/compiles"
+          }
           LIB="$(mktemp -d)"
-          R CMD INSTALL --library="$LIB" --preclean .
+          log="$RUNNER_TEMP/ubsan-install.log"
+          R CMD INSTALL --library="$LIB" --preclean . 2>&1 | tee "$log"
           found=0
           for so in "$LIB"/*/libs/*.so; do
             [ -e "$so" ] || continue
@@ -1084,8 +1093,10 @@ jobs:
             # runtime is linked shared (handlers undefined, resolved at load)
             # or static (handlers defined in the object).
             if { nm -D "$so" 2>/dev/null; nm "$so" 2>/dev/null; } \
-                 | grep -q '__ubsan'; then
+                 | grep '__ubsan' > /dev/null; then   # not -q: it quits early, nm gets SIGPIPE, pipefail fails
               echo "   ok: UBSan runtime is referenced"
+            elif flagged "$log"; then
+              echo "   ok: compiled with UBSan, and nothing in it to check"
             else
               echo "   FAIL: no __ubsan* symbols; the build was not instrumented" >&2
               echo "   (flags must reach the compiler via ~/.R/Makevars, not the environment)" >&2
@@ -1172,6 +1183,7 @@ jobs:
       # (see "Install and verify instrumentation"). Runs after a failed check
       # too: an uninstrumented build is the first thing to know about.
       - name: Verify the checked build is instrumented
+        id: ubsan-verify
         if: ${{ !cancelled() && startsWith(github.event_name, 'pull_request') }}
         run: |
           set -euo pipefail
@@ -1179,14 +1191,24 @@ jobs:
             echo "No src/ directory: nothing to instrument."
             exit 0
           fi
+          # A file with nothing UBSan can check, such as one with only
+          # R_init_<pkg>, refers to no handler though the flag reached the
+          # compiler (zutempo#19). Then the compile lines have the answer.
+          flagged() {   # flagged LOG: every compile in it has the flag
+            grep -E '(^| )-c ' "$1" > "$RUNNER_TEMP/compiles" || return 1
+            ! grep -qv -e '-fsanitize=[a-z,]*undefined' "$RUNNER_TEMP/compiles"
+          }
+          log=$(ls check/*.Rcheck/00install.out 2>/dev/null | head -1 || true)
           found=0
           for so in check/*.Rcheck/*/libs/*.so; do
             [ -e "$so" ] || continue
             found=1
             echo "== $so"
             if { nm -D "$so" 2>/dev/null; nm "$so" 2>/dev/null; } \
-                 | grep -q '__ubsan'; then
+                 | grep '__ubsan' > /dev/null; then   # not -q: it quits early, nm gets SIGPIPE, pipefail fails
               echo "   ok: UBSan runtime is referenced"
+            elif flagged "$log"; then
+              echo "   ok: compiled with UBSan, and nothing in it to check"
             else
               echo "   FAIL: no __ubsan* symbols; the build was not instrumented" >&2
               echo "   (flags must reach the compiler via ~/.R/Makevars, not the environment)" >&2
@@ -1205,6 +1227,7 @@ jobs:
       # Addresses are masked before counting, so one site reached a thousand
       # times is one line with a count -- the shape of CRAN's own reports.
       - name: Fail on UBSan reports
+        id: ubsan-reports
         if: always()
         env:
           COMPILER: ${{ matrix.compiler }}
@@ -1212,6 +1235,14 @@ jobs:
           # Not -e: grep finding nothing is an answer here, not an error.
           set +e -u
           shopt -s nullglob
+          # Set by a step that never ran when R itself could not be installed.
+          # This one then failed on the unset variable, and the job read as a
+          # UBSan finding (zuhttp, zuactglm). The step that stopped is the one
+          # that fails the job.
+          if [ -z "${UBSAN_REPORTS:-}" ]; then
+            echo "UBSan did not run: an earlier step did not complete."
+            exit 0
+          fi
           reports=("${UBSAN_REPORTS}"/ubsan.*)
           if [ "${#reports[@]}" -eq 0 ]; then
             echo "No UBSan reports."
@@ -1695,23 +1726,30 @@ jobs:
           fi
           export UBSAN_OPTIONS
           status=0
+          # Written outside the checkout and copied in at the end: `R CMD
+          # build .` shipped it, and the check NOTEd it (decimal#80).
+          log=$(mktemp)
           if [ -n "$RUN_COMMAND" ]; then
-            sh -c "$RUN_COMMAND" > sanitizer.log 2>&1 || status=$?
+            sh -c "$RUN_COMMAND" > "$log" 2>&1 || status=$?
           else
-            R CMD build --no-build-vignettes --no-manual . > sanitizer.log 2>&1 || status=$?
+            R CMD build --no-build-vignettes --no-manual . > "$log" 2>&1 || status=$?
             if [ "$status" -eq 0 ]; then
               tarball=$(ls -t ./*.tar.gz | head -1)
-              R CMD check --no-manual --no-build-vignettes "$tarball" \
-                >> sanitizer.log 2>&1 || status=$?
+              # No vignettes: the tarball has none built, so check would tangle
+              # and run code that a vignette with `eval = FALSE` never does
+              # (zuqp#25). This job is about the C under the tests.
+              R CMD check --no-manual --ignore-vignettes "$tarball" \
+                >> "$log" 2>&1 || status=$?
               for out in ./*.Rcheck/00install.out \
                          ./*.Rcheck/*.Rout ./*.Rcheck/*.Rout.fail \
                          ./*.Rcheck/tests/*.Rout ./*.Rcheck/tests/*.Rout.fail; do
                 [ -e "$out" ] || continue
-                echo "----- $out -----" >> sanitizer.log
-                cat "$out" >> sanitizer.log
+                echo "----- $out -----" >> "$log"
+                cat "$out" >> "$log"
               done
             fi
           fi
+          cp "$log" sanitizer.log
           cat sanitizer.log
           if grep -qE "AddressSanitizer|LeakSanitizer|runtime error:|SUMMARY: .*Sanitizer" sanitizer.log; then
             echo "::error::sanitizer reported a problem"

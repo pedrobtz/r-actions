@@ -42,7 +42,7 @@ case "$2" in
     find . -mindepth 1 -not -path './.git*' | sort > "$RECORD/shipped"
     : > fakepkg_1.0.tar.gz ;;
   check)
-    echo "$R_LIBS" > "$RECORD/r_libs"
+    echo "$R_LIBS" > "$RECORD/r_libs"; echo "$*" > "$RECORD/check"
     mkdir -p fakepkg.Rcheck; echo "Status: OK" ;;
 esac
 SH
@@ -103,6 +103,16 @@ fi
 grep -q "ok: ASan runtime is referenced" "$work/configured/log" \
   && ok "verify found the installed shared object" \
   || bad "verify did not find the installed shared object"
+
+if grep -qx './sanitizer.log' "$work/configured/record/shipped"; then
+  bad "the tarball shipped sanitizer.log"
+else
+  ok "nor its own log"
+fi
+grep -q 'Status: OK' "$work/configured/pkg/sanitizer.log" \
+  && ok "the log is in the checkout at the end, for the upload" || bad "no sanitizer.log to upload"
+grep -q -- '--ignore-vignettes' "$work/configured/record/check" \
+  && ok "the check leaves the unbuilt vignettes alone" || bad "check ran: $(cat "$work/configured/record/check")"
 
 # --- the bug, reintroduced: the library back inside the checkout ---------
 
