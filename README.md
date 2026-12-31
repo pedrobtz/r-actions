@@ -543,10 +543,19 @@ not, and those paths are exactly where the interesting bugs are. gcov's
 "Branches executed" counts a branch as covered when the instruction ran at
 all, so the honest number is "taken at least once".
 
-It is **not a badge and not a gate**, deliberately. A low figure on a vendored
-file may be entirely correct: a bundled library carries modules the package
-never calls and cannot drop from the tarball. This number wants reading, not
-defending.
+It is **not a badge, and not a gate unless you ask for one**. A low figure on
+a vendored file may be entirely correct: a bundled library carries modules the
+package never calls and cannot drop from the tarball. For C of your own, a
+floor keeps a figure you have reached:
+
+```yaml
+      native-fail-under: 95          # lines; default 0, never fails
+      native-branch-fail-under: 88   # branches taken at least once; default 0
+```
+
+Each is compared with the total over the files in the table, weighted by their
+lines or branches, after `native-exclude`. Set them a little under the current
+figures. With a floor set, a run that produced no coverage data fails too.
 
 Below the table the job lists where the gaps are, because a percentage
 cannot say which code is missing:
