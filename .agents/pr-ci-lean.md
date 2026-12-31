@@ -63,8 +63,10 @@ no `ci-settle` environment. A lean pull request never settles.
 - [ ] Heavy callers drop `synchronize`, `opened` and `reopened` from their
   `pull_request` types and test for `full-ci` in the calling job's `if:`, so
   that a push starts no gate job.
-- [ ] `coverage.yml` is pinned by SHA: bump it. Decide pkgdown and the
-  packages' own workflows one by one; the variable does not reach them.
+- [ ] Coverage and pkgdown run on main only (maintainer, 2026-12-31): drop
+  `pull_request` from both callers, as the examples have.
+- [ ] Decide the packages' own workflows one by one; the variable does not
+  reach them.
 - [ ] Require `R-CMD-check / tier gate` alone. `setup-tier-gate.sh` requires
   every caller's gate, and one that no longer runs on a push would block
   every merge.
