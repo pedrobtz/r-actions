@@ -1789,6 +1789,11 @@ the floor, and the sweep covers the gap between that and what the workload
 actually allocates. In testing, sweeping above the floor isolated the one
 genuinely unhandled allocation exactly.
 
+The shell that starts `run` is neither counted nor failed, so a small C driver
+that allocates nothing at startup needs no artificial floor. Any other program
+in the command is counted, and the last one to exit writes the figure, so end
+`run` with the driver itself rather than with `make`.
+
 An exit status of 128+n is death by signal n — the allocation failed, nothing
 handled it, and the process died rather than returning an error. That is the
 finding. An ordinary non-zero exit is the *opposite*: the error was raised and
